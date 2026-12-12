@@ -13,8 +13,10 @@ On stock Linux kernels, the `0951:170b` wireless USB dongle binds to `hid-generi
   - Exposes `capacity` (0–100%), `voltage_now` (in µV from the headset ADC), `status` (`Discharging`, `Charging`, `Full`, `Unknown`), `capacity_level`, and `online` (`1`/`0`).
   - Automatically detected by `UPower`, GNOME, KDE Plasma, and status bar widgets as an `audio-device`.
 - **Smart zero-idle polling:** queries the battery via `SET_FEATURE(0xff)` → `GET_FEATURE(0xff)` only while the headset is powered on, and wakes immediately on asynchronous `Report ID 0x64` (`0x01` connected / `0x03` disconnected) events.
-- **Flip-to-mute (`KEY_MICMUTE`):** maps vendor `Report ID 0x65` (bit `0x04`) to standard Linux `KEY_MICMUTE` events so PipeWire/WirePlumber and apps reflect the real hardware mic state.
-- **Clean kernel quality:** compiles with `W=1` (0 errors, 0 warnings), passes `scripts/checkpatch.pl --strict --max-line-length=80` (0 errors, 0 warnings, 0 checks), race-free teardown and `CONFIG_PM` resume support.
+- **Flip-to-mute (`KEY_MICMUTE`) & firmware glitch filtering:**
+  - Maps vendor `Report ID 0x65` (bit `0x04`) to standard Linux `KEY_MICMUTE` events while filtering the spurious `0x65 0x04` mute report emitted ~430 ms before `POWER_OFF`.
+  - Suppresses the 1 ms bogus `Report ID 0x01` (`0x7f`) Consumer Control glitch emitted on `POWER_ON` so powering on the headset does not spuriously mute audio output.
+- **Clean kernel quality:** compiles with `W=1` (0 errors, 0 warnings), passes `scripts/checkpatch.pl --strict --max-line-length=80` (0 errors, 0 warnings, 0 checks), race-free teardown and `CONFIG_PM` suspend/resume support.
 
 ## Tested Hardware & Environment
 - **Device:** `0951:170b` Kingston Technology `HyperX Cloud Stinger Core Wireless + 7.1`

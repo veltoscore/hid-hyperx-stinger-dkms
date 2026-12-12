@@ -1,6 +1,6 @@
-From 95e692c10309c34dbf46b3657da64505ca8e2c3a Mon Sep 17 00:00:00 2001
+From 8b914bfc26b22c09eb439973017c4038d9b1ba8e Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
-Date: Sat, 12 Dec 2026 19:35:12 +0800
+Date: Sat, 12 Dec 2026 19:42:19 +0800
 Subject: [PATCH 0/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 support
 
 This series adds support for the Kingston HyperX Cloud Stinger Core
@@ -11,8 +11,10 @@ the shared KEY_MICMUTE emission helper and adding device-type dispatch
 with no functional change for the existing QuadCast 2 microphone.
 
 Patch 2/3 adds basic support for 0951:170b: vendor flip-to-mute reports
-(Report ID 0x65, bit 2) mapped to KEY_MICMUTE and asynchronous wireless
-link reports (Report ID 0x64) wired to usb_set_wireless_status().
+(Report ID 0x65, bit 2) mapped to KEY_MICMUTE, asynchronous wireless
+link reports (Report ID 0x64) wired to usb_set_wireless_status(), and
+filtering for firmware power-off mute and power-on Consumer Control
+glitches.
 
 Patch 3/3 adds POWER_SUPPLY_TYPE_BATTERY reporting via Report ID 0xff
 feature polling while the headset is connected, along with CONFIG_PM
@@ -36,9 +38,9 @@ Veltos-Core (3):
     7.1
 
  drivers/hid/Kconfig      |  12 +-
- drivers/hid/hid-hyperx.c | 653 +++++++++++++++++++++++++++++++++++++--
+ drivers/hid/hid-hyperx.c | 666 +++++++++++++++++++++++++++++++++++++--
  drivers/hid/hid-ids.h    |   3 +
- 3 files changed, 629 insertions(+), 39 deletions(-)
+ 3 files changed, 642 insertions(+), 39 deletions(-)
 
 -- 
 2.56.1
