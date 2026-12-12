@@ -1,6 +1,6 @@
 # Maintainer: Veltos-Core <veltoscore@proton.me>
 pkgname=hid-hyperx-stinger-dkms
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Linux HID kernel driver for Kingston HyperX Cloud Stinger Core Wireless + 7.1 (0951:170b): battery, voltage, connection status, and flip-to-mute'
 arch=('any')
