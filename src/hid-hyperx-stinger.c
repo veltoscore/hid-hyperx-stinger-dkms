@@ -23,12 +23,6 @@
 #include <linux/usb.h>
 #include <linux/workqueue.h>
 
-#ifndef USB_VENDOR_ID_HP
-#define USB_VENDOR_ID_HP				0x03f0
-#endif
-#ifndef USB_PRODUCT_ID_HP_HYPERX_QUADCAST_2
-#define USB_PRODUCT_ID_HP_HYPERX_QUADCAST_2		0x07b4
-#endif
 #ifndef USB_VENDOR_ID_KINGSTON
 #define USB_VENDOR_ID_KINGSTON				0x0951
 #endif
@@ -622,9 +616,6 @@ static int hyperx_resume(struct hid_device *hdev)
 #endif
 
 static const struct hid_device_id hyperx_devices[] = {
-	{ HID_USB_DEVICE(USB_VENDOR_ID_HP,
-			 USB_PRODUCT_ID_HP_HYPERX_QUADCAST_2),
-	  .driver_data = HYPERX_QUADCAST_2 },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_KINGSTON,
 			 USB_DEVICE_ID_KINGSTON_HYPERX_CLOUD_STINGER_CORE_WL),
 	  .driver_data = HYPERX_STINGER_CORE_WL },
