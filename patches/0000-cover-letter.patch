@@ -1,6 +1,6 @@
-From 8b914bfc26b22c09eb439973017c4038d9b1ba8e Mon Sep 17 00:00:00 2001
+From 9d3c3fa0edb2475c5903c57d73ec0231669dcea2 Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
-Date: Sat, 12 Dec 2026 19:42:19 +0800
+Date: Sat, 12 Dec 2026 20:01:41 +0800
 Subject: [PATCH 0/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 support
 
 This series adds support for the Kingston HyperX Cloud Stinger Core

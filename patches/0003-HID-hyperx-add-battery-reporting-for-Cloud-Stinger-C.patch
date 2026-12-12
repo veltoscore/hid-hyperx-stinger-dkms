@@ -1,4 +1,4 @@
-From 8b914bfc26b22c09eb439973017c4038d9b1ba8e Mon Sep 17 00:00:00 2001
+From 9d3c3fa0edb2475c5903c57d73ec0231669dcea2 Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
 Date: Sat, 12 Dec 2026 19:28:14 +0800
 Subject: [PATCH 3/3] HID: hyperx: add battery reporting for Cloud Stinger Core
@@ -51,7 +51,7 @@ index 8f449f4d4..c793ad0c0 100644
  	  Supported devices:
  	  - HyperX QuadCast 2
 diff --git a/drivers/hid/hid-hyperx.c b/drivers/hid/hid-hyperx.c
-index 2bf520f4b..9f9537b59 100644
+index 2bf520f4b..37ed32471 100644
 --- a/drivers/hid/hid-hyperx.c
 +++ b/drivers/hid/hid-hyperx.c
 @@ -5,16 +5,21 @@
@@ -168,9 +168,9 @@ index 2bf520f4b..9f9537b59 100644
 +	return 100;
 +}
 +
-+static int hyperx_capacity_to_level(bool connected, u8 capacity)
++static int hyperx_capacity_to_level(bool valid, u8 capacity)
 +{
-+	if (!connected)
++	if (!valid)
 +		return POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN;
 +	if (capacity >= 95)
 +		return POWER_SUPPLY_CAPACITY_LEVEL_FULL;
@@ -208,8 +208,8 @@ index 2bf520f4b..9f9537b59 100644
 +	u8 old_status, new_status = 0;
 +	u8 old_cap, new_cap = 0;
 +	u16 new_mv = 0;
-+	bool changed = false;
 +	bool no_reply = false;
++	bool changed;
 +	unsigned long flags;
 +	u8 *buf;
 +	int ret;
