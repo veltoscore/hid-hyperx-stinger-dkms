@@ -36,6 +36,9 @@
 #define HYPERX_QC2_MUTE_LEN		3
 
 /* Kingston HyperX Cloud Stinger Core Wireless + 7.1 */
+#define HYPERX_STINGER_REPORT_CONSUMER	0x01
+#define HYPERX_STINGER_CONSUMER_GLITCH	0x7f
+
 #define HYPERX_STINGER_REPORT_POWER	0x64
 #define HYPERX_STINGER_POWER_ON		0x01
 #define HYPERX_STINGER_POWER_OFF	0x03
@@ -482,6 +485,18 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
 
 	if (size < 2)
 		return 0;
+
+	/*
+	 * Firmware emits a 1 ms bogus Consumer Control report (01 7f 00 00 00)
+	 * ~30 ms after POWER_ON with VolumeUp, VolumeDown, Mute, and reserved
+	 * bits all set, which spuriously toggles output mute. Clear it before
+	 * hid-input processes the report.
+	 */
+	if (data[0] == HYPERX_STINGER_REPORT_CONSUMER &&
+	    data[1] == HYPERX_STINGER_CONSUMER_GLITCH) {
+		data[1] = 0;
+		return 0;
+	}
 
 	if (data[0] == HYPERX_STINGER_REPORT_MUTE) {
 		bool muted = !!(data[1] & HYPERX_STINGER_MUTE_BIT);
