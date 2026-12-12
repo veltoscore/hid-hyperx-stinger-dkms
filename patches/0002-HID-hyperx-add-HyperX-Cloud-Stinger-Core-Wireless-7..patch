@@ -1,4 +1,4 @@
-From 62ed2a393d9f2a4458e61a7e0828ae7496ae4e13 Mon Sep 17 00:00:00 2001
+From 8779d081992bf40dca17093535f1d569507dd075 Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
 Date: Sat, 12 Dec 2026 19:27:12 +0800
 Subject: [PATCH 2/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1
@@ -12,6 +12,9 @@ Add basic support for the Kingston HyperX Cloud Stinger Core Wireless +
   a spurious muted report (0x65 0x04) ~430 ms before POWER_OFF without
   sending an unmuted report on the next POWER_ON, defer muted transitions
   by 700 ms and cancel any pending mute when POWER_OFF or unmute arrives.
+- Suppress the 1 ms bogus Consumer Control report (01 7f 00 00 00) sent
+  ~30 ms after POWER_ON with VolumeUp, VolumeDown, Mute, and reserved
+  bits all set so powering on the headset does not spuriously mute audio.
 - Track asynchronous wireless connection reports (Report ID 0x64: 0x01
   connected, 0x03 disconnected) and update USB wireless status via
   usb_set_wireless_status().
@@ -21,10 +24,10 @@ Add basic support for the Kingston HyperX Cloud Stinger Core Wireless +
 
 Signed-off-by: Veltos-Core <veltoscore@proton.me>
 ---
- drivers/hid/Kconfig      |  11 +--
- drivers/hid/hid-hyperx.c | 183 ++++++++++++++++++++++++++++++++++++---
+ drivers/hid/Kconfig      |  11 ++-
+ drivers/hid/hid-hyperx.c | 198 ++++++++++++++++++++++++++++++++++++---
  drivers/hid/hid-ids.h    |   3 +
- 3 files changed, 180 insertions(+), 17 deletions(-)
+ 3 files changed, 195 insertions(+), 17 deletions(-)
 
 diff --git a/drivers/hid/Kconfig b/drivers/hid/Kconfig
 index 51d313681..8f449f4d4 100644
@@ -55,10 +58,10 @@ index 51d313681..8f449f4d4 100644
  config HID_VIVALDI_COMMON
  	tristate
 diff --git a/drivers/hid/hid-hyperx.c b/drivers/hid/hid-hyperx.c
-index f16d542df..5886e7bbb 100644
+index f16d542df..a23214ee2 100644
 --- a/drivers/hid/hid-hyperx.c
 +++ b/drivers/hid/hid-hyperx.c
-@@ -1,38 +1,72 @@
+@@ -1,38 +1,75 @@
  // SPDX-License-Identifier: GPL-2.0-or-later
  /*
 - *  HID driver for the HyperX QuadCast 2 microphone
@@ -96,6 +99,9 @@ index f16d542df..5886e7bbb 100644
 +#define HYPERX_QC2_MUTE_LEN		3
 +
 +/* Kingston HyperX Cloud Stinger Core Wireless + 7.1 */
++#define HYPERX_STINGER_REPORT_CONSUMER	0x01
++#define HYPERX_STINGER_CONSUMER_GLITCH	0x7f
++
 +#define HYPERX_STINGER_REPORT_POWER	0x64
 +#define HYPERX_STINGER_POWER_ON		0x01
 +#define HYPERX_STINGER_POWER_OFF	0x03
@@ -140,7 +146,7 @@ index f16d542df..5886e7bbb 100644
  static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
  {
  	if (!(drvdata->hdev->claimed & HID_CLAIMED_INPUT) || !drvdata->input)
-@@ -55,13 +89,39 @@ static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
+@@ -55,13 +92,39 @@ static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
  	input_sync(drvdata->input);
  }
  
@@ -181,7 +187,7 @@ index f16d542df..5886e7bbb 100644
  	 * telephony one, which already advertises KEY_MICMUTE, and fall back
  	 * to the first collection otherwise.
  	 */
-@@ -73,11 +133,76 @@ static int hyperx_input_configured(struct hid_device *hdev,
+@@ -73,11 +136,88 @@ static int hyperx_input_configured(struct hid_device *hdev,
  	return 0;
  }
  
@@ -195,6 +201,18 @@ index f16d542df..5886e7bbb 100644
 +
 +	if (size < 2)
 +		return 0;
++
++	/*
++	 * Firmware emits a 1 ms bogus Consumer Control report (01 7f 00 00 00)
++	 * ~30 ms after POWER_ON with VolumeUp, VolumeDown, Mute, and reserved
++	 * bits all set, which spuriously toggles output mute. Clear it before
++	 * hid-input processes the report.
++	 */
++	if (data[0] == HYPERX_STINGER_REPORT_CONSUMER &&
++	    data[1] == HYPERX_STINGER_CONSUMER_GLITCH) {
++		data[1] = 0;
++		return 0;
++	}
 +
 +	if (data[0] == HYPERX_STINGER_REPORT_MUTE) {
 +		bool muted = !!(data[1] & HYPERX_STINGER_MUTE_BIT);
@@ -258,7 +276,7 @@ index f16d542df..5886e7bbb 100644
  	if (size < HYPERX_QC2_MUTE_LEN || data[0] != HYPERX_QC2_REPORT_ID ||
  	    data[1] != HYPERX_QC2_EVENT_MUTE)
  		return 0;
-@@ -97,19 +222,51 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
+@@ -97,19 +237,51 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
  
  	drvdata->hdev = hdev;
  	drvdata->type = id->driver_data;
@@ -311,7 +329,7 @@ index f16d542df..5886e7bbb 100644
  	{ }
  };
  MODULE_DEVICE_TABLE(hid, hyperx_devices);
-@@ -118,11 +275,13 @@ static struct hid_driver hyperx_driver = {
+@@ -118,11 +290,13 @@ static struct hid_driver hyperx_driver = {
  	.name			= "hyperx",
  	.id_table		= hyperx_devices,
  	.probe			= hyperx_probe,

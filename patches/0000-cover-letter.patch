@@ -1,6 +1,6 @@
-From 817edeee5f2eaf40547be7b6b177b146d2158a7e Mon Sep 17 00:00:00 2001
+From 95e692c10309c34dbf46b3657da64505ca8e2c3a Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
-Date: Sat, 12 Dec 2026 19:28:24 +0800
+Date: Sat, 12 Dec 2026 19:35:12 +0800
 Subject: [PATCH 0/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 support
 
 This series adds support for the Kingston HyperX Cloud Stinger Core
@@ -36,9 +36,9 @@ Veltos-Core (3):
     7.1
 
  drivers/hid/Kconfig      |  12 +-
- drivers/hid/hid-hyperx.c | 638 ++++++++++++++++++++++++++++++++++++---
+ drivers/hid/hid-hyperx.c | 653 +++++++++++++++++++++++++++++++++++++--
  drivers/hid/hid-ids.h    |   3 +
- 3 files changed, 614 insertions(+), 39 deletions(-)
+ 3 files changed, 629 insertions(+), 39 deletions(-)
 
 -- 
 2.56.1

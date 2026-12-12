@@ -1,4 +1,4 @@
-From 817edeee5f2eaf40547be7b6b177b146d2158a7e Mon Sep 17 00:00:00 2001
+From 95e692c10309c34dbf46b3657da64505ca8e2c3a Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
 Date: Sat, 12 Dec 2026 19:28:14 +0800
 Subject: [PATCH 3/3] HID: hyperx: add battery reporting for Cloud Stinger Core
@@ -48,7 +48,7 @@ index 8f449f4d4..c793ad0c0 100644
  	  Supported devices:
  	  - HyperX QuadCast 2
 diff --git a/drivers/hid/hid-hyperx.c b/drivers/hid/hid-hyperx.c
-index 5886e7bbb..32065804b 100644
+index a23214ee2..df751ce5a 100644
 --- a/drivers/hid/hid-hyperx.c
 +++ b/drivers/hid/hid-hyperx.c
 @@ -5,16 +5,21 @@
@@ -74,7 +74,7 @@ index 5886e7bbb..32065804b 100644
  #include <linux/usb.h>
  #include <linux/workqueue.h>
  
-@@ -32,7 +37,25 @@
+@@ -35,7 +40,25 @@
  
  #define HYPERX_STINGER_REPORT_MUTE	0x65
  #define HYPERX_STINGER_MUTE_BIT		BIT(2)
@@ -100,7 +100,7 @@ index 5886e7bbb..32065804b 100644
  
  enum hyperx_device_type {
  	HYPERX_QUADCAST_2,
-@@ -44,16 +67,75 @@ struct hyperx_drvdata {
+@@ -47,16 +70,75 @@ struct hyperx_drvdata {
  	enum hyperx_device_type type;
  	struct input_dev *input;
  
@@ -178,7 +178,7 @@ index 5886e7bbb..32065804b 100644
  static void hyperx_set_wireless_status(struct hid_device *hdev, bool connected)
  {
  	struct usb_interface *intf;
-@@ -89,6 +171,250 @@ static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
+@@ -92,6 +174,250 @@ static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
  	input_sync(drvdata->input);
  }
  
@@ -429,7 +429,7 @@ index 5886e7bbb..32065804b 100644
  static void hyperx_stinger_mute_work(struct work_struct *work)
  {
  	struct hyperx_drvdata *drvdata =
-@@ -96,7 +422,7 @@ static void hyperx_stinger_mute_work(struct work_struct *work)
+@@ -99,7 +425,7 @@ static void hyperx_stinger_mute_work(struct work_struct *work)
  	unsigned long flags;
  
  	spin_lock_irqsave(&drvdata->lock, flags);
@@ -438,7 +438,7 @@ index 5886e7bbb..32065804b 100644
  		drvdata->mute_pending = false;
  		hyperx_emit_micmute(drvdata, true);
  	}
-@@ -105,14 +431,20 @@ static void hyperx_stinger_mute_work(struct work_struct *work)
+@@ -108,14 +434,20 @@ static void hyperx_stinger_mute_work(struct work_struct *work)
  
  static void hyperx_stinger_teardown(struct hyperx_drvdata *drvdata)
  {
@@ -459,7 +459,7 @@ index 5886e7bbb..32065804b 100644
  }
  
  static int hyperx_input_configured(struct hid_device *hdev,
-@@ -136,6 +468,8 @@ static int hyperx_input_configured(struct hid_device *hdev,
+@@ -139,6 +471,8 @@ static int hyperx_input_configured(struct hid_device *hdev,
  static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
  				    u8 *data, int size)
  {
@@ -468,7 +468,7 @@ index 5886e7bbb..32065804b 100644
  	unsigned long mute_delay =
  		msecs_to_jiffies(HYPERX_STINGER_MUTE_DELAY_MS);
  	unsigned long flags;
-@@ -155,7 +489,7 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
+@@ -170,7 +504,7 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
  		 */
  		spin_lock_irqsave(&drvdata->lock, flags);
  		if (muted) {
@@ -477,7 +477,7 @@ index 5886e7bbb..32065804b 100644
  			    (!drvdata->have_mute_state || !drvdata->muted)) {
  				drvdata->mute_pending = true;
  				mod_delayed_work(system_percpu_wq,
-@@ -184,11 +518,18 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
+@@ -199,11 +533,18 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
  		spin_lock_irqsave(&drvdata->lock, flags);
  		if (!new_connected)
  			drvdata->mute_pending = false;
@@ -496,7 +496,7 @@ index 5886e7bbb..32065804b 100644
  		spin_unlock_irqrestore(&drvdata->lock, flags);
  	}
  
-@@ -224,6 +565,7 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
+@@ -239,6 +580,7 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
  	drvdata->type = id->driver_data;
  	spin_lock_init(&drvdata->lock);
  	INIT_DELAYED_WORK(&drvdata->mute_work, hyperx_stinger_mute_work);
@@ -504,7 +504,7 @@ index 5886e7bbb..32065804b 100644
  	hid_set_drvdata(hdev, drvdata);
  
  	ret = hid_parse(hdev);
-@@ -235,14 +577,28 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
+@@ -250,14 +592,28 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
  		return ret;
  
  	if (drvdata->type == HYPERX_STINGER_CORE_WL) {
@@ -533,7 +533,7 @@ index 5886e7bbb..32065804b 100644
  	}
  
  	return 0;
-@@ -260,6 +616,45 @@ static void hyperx_remove(struct hid_device *hdev)
+@@ -275,6 +631,45 @@ static void hyperx_remove(struct hid_device *hdev)
  	hid_hw_stop(hdev);
  }
  
@@ -579,7 +579,7 @@ index 5886e7bbb..32065804b 100644
  static const struct hid_device_id hyperx_devices[] = {
  	{ HID_USB_DEVICE(USB_VENDOR_ID_HP,
  			 USB_PRODUCT_ID_HP_HYPERX_QUADCAST_2),
-@@ -278,6 +673,11 @@ static struct hid_driver hyperx_driver = {
+@@ -293,6 +688,11 @@ static struct hid_driver hyperx_driver = {
  	.remove			= hyperx_remove,
  	.input_configured	= hyperx_input_configured,
  	.raw_event		= hyperx_raw_event,
