@@ -95,6 +95,7 @@ struct hyperx_drvdata {
 	u8 capacity;
 };
 
+/* Battery voltage lookup tables in mV (0% to 100% in 10% steps) */
 static const u16 hyperx_stinger_mv_charging[] = {
 	3400, 3831, 3871, 3916, 3930, 3946, 3967, 4000, 4050, 4090, 4130
 };
@@ -182,6 +183,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 {
 	struct hyperx_drvdata *drvdata =
 		container_of(work, struct hyperx_drvdata, battery_work.work);
+	/* Vendor feature request header to query headset battery state */
 	static const u8 req_hdr[] = {
 		HYPERX_STINGER_REPORT_FEATURE,
 		0x07, 0x00, 0xfd, 0x04, 0x0c,
@@ -394,7 +396,6 @@ static int hyperx_battery_register(struct hyperx_drvdata *drvdata)
 	drvdata->battery_desc.properties = hyperx_battery_props;
 	drvdata->battery_desc.num_properties = ARRAY_SIZE(hyperx_battery_props);
 	drvdata->battery_desc.get_property = hyperx_battery_get_property;
-	drvdata->battery_desc.use_for_apm = 0;
 	drvdata->battery_desc.name =
 		devm_kasprintf(&hdev->dev, GFP_KERNEL, "hyperx_battery_%s",
 			       dev_name(&hdev->dev));
@@ -493,8 +494,8 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
 		}
 		if (!drvdata->removed && !drvdata->suspended &&
 		    drvdata->battery && new_connected)
-			mod_delayed_work(system_wq, &drvdata->battery_work,
-					 wake_delay);
+			mod_delayed_work(system_percpu_wq,
+					 &drvdata->battery_work, wake_delay);
 		spin_unlock_irqrestore(&drvdata->lock, flags);
 	}
 
@@ -611,8 +612,8 @@ static int hyperx_resume(struct hid_device *hdev)
 		spin_lock_irqsave(&drvdata->lock, flags);
 		drvdata->suspended = false;
 		if (!drvdata->removed && drvdata->battery)
-			mod_delayed_work(system_wq, &drvdata->battery_work,
-					 wake_delay);
+			mod_delayed_work(system_percpu_wq,
+					 &drvdata->battery_work, wake_delay);
 		spin_unlock_irqrestore(&drvdata->lock, flags);
 	}
 
