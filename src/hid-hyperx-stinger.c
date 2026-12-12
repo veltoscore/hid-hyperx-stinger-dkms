@@ -55,6 +55,7 @@
 #define HYPERX_STINGER_RESP_MARKER_3	0xfe
 #define HYPERX_STINGER_RESP_BATTERY	0x0c
 #define HYPERX_STINGER_RESP_BATTERY_LEN	0x12
+#define HYPERX_STINGER_RESP_MIN_LEN	13
 
 #define HYPERX_STINGER_CHG_DISCHARGING	0x03
 #define HYPERX_STINGER_CHG_CHARGING	0x05
@@ -203,7 +204,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 
 	buf = kzalloc(HYPERX_STINGER_FEATURE_LEN, GFP_KERNEL);
 	if (!buf)
-		return;
+		goto out_resched;
 
 	memcpy(buf, req_hdr, sizeof(req_hdr));
 	ret = hid_hw_raw_request(hdev, HYPERX_STINGER_REPORT_FEATURE, buf,
@@ -211,7 +212,9 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 				 HID_FEATURE_REPORT, HID_REQ_SET_REPORT);
 	if (ret < 0) {
 		hid_dbg(hdev, "Failed to send battery request: %d\n", ret);
-		goto out_free;
+		if (ret == -ENODEV)
+			goto out_free;
+		goto out_resched;
 	}
 
 	msleep(HYPERX_STINGER_REPLY_DELAY_MS);
@@ -221,9 +224,11 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	ret = hid_hw_raw_request(hdev, HYPERX_STINGER_REPORT_FEATURE, buf,
 				 HYPERX_STINGER_FEATURE_LEN,
 				 HID_FEATURE_REPORT, HID_REQ_GET_REPORT);
-	if (ret < 13) {
+	if (ret < HYPERX_STINGER_RESP_MIN_LEN) {
 		hid_dbg(hdev, "Failed to read battery response: %d\n", ret);
-		goto out_free;
+		if (ret == -ENODEV)
+			goto out_free;
+		goto out_resched;
 	}
 
 	if (buf[1] == HYPERX_STINGER_RESP_BATTERY_LEN &&
