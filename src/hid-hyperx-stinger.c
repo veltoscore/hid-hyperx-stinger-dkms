@@ -52,6 +52,7 @@
 #define HYPERX_STINGER_RESP_MARKER_3	0xfe
 #define HYPERX_STINGER_RESP_BATTERY	0x0c
 #define HYPERX_STINGER_RESP_BATTERY_LEN	0x12
+#define HYPERX_STINGER_RESP_NO_REPLY	0x01
 #define HYPERX_STINGER_RESP_MIN_LEN	13
 
 #define HYPERX_STINGER_CHG_DISCHARGING	0x03
@@ -62,6 +63,7 @@
 #define HYPERX_STINGER_WAKE_DELAY_MS	1000
 #define HYPERX_STINGER_MUTE_DELAY_MS	700
 #define HYPERX_STINGER_RETRY_DELAY_MS	2000
+#define HYPERX_STINGER_PROBE_DELAY_MS	200
 #define HYPERX_STINGER_REPLY_DELAY_MS	100
 #define HYPERX_STINGER_MAX_MISSES	2
 
@@ -75,7 +77,7 @@ struct hyperx_drvdata {
 	enum hyperx_device_type type;
 	struct input_dev *input;
 
-	spinlock_t lock; /* Protects connection, battery state, and lifecycle */
+	spinlock_t lock; /* Protects connection, mute, battery, and lifecycle */
 	bool removed;
 	bool suspended;
 
@@ -89,6 +91,7 @@ struct hyperx_drvdata {
 	struct power_supply_desc battery_desc;
 	struct power_supply *battery;
 	bool connected;
+	bool battery_valid;
 	u8 miss_count;
 	u8 charge_status;
 	u16 voltage_mv;
@@ -157,6 +160,7 @@ static void hyperx_set_wireless_status(struct hid_device *hdev, bool connected)
 				USB_WIRELESS_STATUS_DISCONNECTED);
 }
 
+/* Callers serialize access (raw_event for QC2, drvdata->lock for Stinger). */
 static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
 {
 	if (!(drvdata->hdev->claimed & HID_CLAIMED_INPUT) || !drvdata->input)
@@ -195,6 +199,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	unsigned long retry_delay =
 		msecs_to_jiffies(HYPERX_STINGER_RETRY_DELAY_MS);
 	bool old_connected, new_connected = false;
+	bool old_valid;
 	u8 old_status, new_status = 0;
 	u8 old_cap, new_cap = 0;
 	u16 new_mv = 0;
@@ -249,7 +254,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 		else
 			new_cap = hyperx_stinger_mv_to_capacity(new_mv,
 								charging);
-	} else if (buf[1] == 0x01 && buf[2] == 0x00) {
+	} else if (buf[1] == HYPERX_STINGER_RESP_NO_REPLY && buf[2] == 0x00) {
 		no_reply = true;
 	} else {
 		goto out_resched;
@@ -266,16 +271,19 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 			spin_unlock_irqrestore(&drvdata->lock, flags);
 			goto out_free;
 		}
+		drvdata->miss_count = 0;
 		new_connected = false;
 	} else {
 		drvdata->miss_count = 0;
 	}
 
 	old_connected = drvdata->connected;
+	old_valid = drvdata->battery_valid;
 	old_status = drvdata->charge_status;
 	old_cap = drvdata->capacity;
 
 	drvdata->connected = new_connected;
+	drvdata->battery_valid = new_connected;
 	if (new_connected) {
 		drvdata->charge_status = new_status;
 		drvdata->voltage_mv = new_mv;
@@ -283,7 +291,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	}
 
 	changed = (old_connected != new_connected) ||
-		  (new_connected && (old_status != new_status ||
+		  (new_connected && (!old_valid || old_status != new_status ||
 				     old_cap != new_cap));
 	if (old_connected != new_connected)
 		hyperx_set_wireless_status(hdev, new_connected);
@@ -312,13 +320,14 @@ static int hyperx_battery_get_property(struct power_supply *psy,
 {
 	struct hyperx_drvdata *drvdata = power_supply_get_drvdata(psy);
 	unsigned long flags;
-	bool connected;
+	bool connected, valid;
 	u8 charge_status;
 	u16 voltage_mv;
 	u8 capacity;
 
 	spin_lock_irqsave(&drvdata->lock, flags);
 	connected = drvdata->connected;
+	valid = connected && drvdata->battery_valid;
 	charge_status = drvdata->charge_status;
 	voltage_mv = drvdata->voltage_mv;
 	capacity = drvdata->capacity;
@@ -338,7 +347,7 @@ static int hyperx_battery_get_property(struct power_supply *psy,
 		val->intval = connected ? 1 : 0;
 		break;
 	case POWER_SUPPLY_PROP_STATUS:
-		if (!connected)
+		if (!valid)
 			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
 		else if (charge_status == HYPERX_STINGER_CHG_FULL)
 			val->intval = POWER_SUPPLY_STATUS_FULL;
@@ -353,15 +362,15 @@ static int hyperx_battery_get_property(struct power_supply *psy,
 		val->intval = POWER_SUPPLY_SCOPE_DEVICE;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
-		if (!connected)
+		if (!valid)
 			return -ENODATA;
 		val->intval = capacity;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
-		val->intval = hyperx_capacity_to_level(connected, capacity);
+		val->intval = hyperx_capacity_to_level(valid, capacity);
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		if (!connected || !voltage_mv)
+		if (!valid || !voltage_mv)
 			return -ENODATA;
 		val->intval = (int)voltage_mv * 1000;
 		break;
@@ -536,8 +545,10 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
 			return 0;
 
 		spin_lock_irqsave(&drvdata->lock, flags);
-		if (!new_connected)
+		if (!new_connected) {
 			drvdata->mute_pending = false;
+			drvdata->battery_valid = false;
+		}
 		drvdata->miss_count = 0;
 		if (drvdata->connected != new_connected) {
 			drvdata->connected = new_connected;
@@ -597,6 +608,8 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		return ret;
 
 	if (drvdata->type == HYPERX_STINGER_CORE_WL) {
+		unsigned long probe_delay =
+			msecs_to_jiffies(HYPERX_STINGER_PROBE_DELAY_MS);
 		unsigned long flags;
 
 		hyperx_set_wireless_status(hdev, false);
@@ -617,7 +630,7 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		if (!drvdata->removed && !drvdata->suspended &&
 		    drvdata->battery)
 			schedule_delayed_work(&drvdata->battery_work,
-					      msecs_to_jiffies(200));
+					      probe_delay);
 		spin_unlock_irqrestore(&drvdata->lock, flags);
 	}
 
