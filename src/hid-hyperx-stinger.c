@@ -121,9 +121,9 @@ static u8 hyperx_stinger_mv_to_capacity(u16 mv, bool charging)
 	return 100;
 }
 
-static int hyperx_capacity_to_level(bool connected, u8 capacity)
+static int hyperx_capacity_to_level(bool valid, u8 capacity)
 {
-	if (!connected)
+	if (!valid)
 		return POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN;
 	if (capacity >= 95)
 		return POWER_SUPPLY_CAPACITY_LEVEL_FULL;
@@ -190,8 +190,8 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	u8 old_status, new_status = 0;
 	u8 old_cap, new_cap = 0;
 	u16 new_mv = 0;
-	bool changed = false;
 	bool no_reply = false;
+	bool changed;
 	unsigned long flags;
 	u8 *buf;
 	int ret;
