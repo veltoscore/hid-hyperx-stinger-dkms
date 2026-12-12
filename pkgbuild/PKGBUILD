@@ -1,0 +1,24 @@
+# Maintainer: Veltos-Core <veltoscore@proton.me>
+pkgname=hid-hyperx-stinger-dkms
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Linux HID kernel driver for Kingston HyperX Cloud Stinger Core Wireless + 7.1 (0951:170b): battery, voltage, connection status, and flip-to-mute'
+arch=('any')
+url='https://github.com/veltoscore/hid-hyperx-stinger-dkms'
+license=('GPL-2.0-or-later')
+depends=('dkms')
+optdepends=(
+  'linux-headers: build module for default Arch kernel'
+  'linux-lts-headers: build module for Arch LTS kernel'
+  'linux-zen-headers: build module for Arch Zen kernel'
+  'upower: desktop battery reporting integration'
+)
+provides=('hid-hyperx-stinger')
+conflicts=('hid-hyperx-stinger')
+
+package() {
+  local dkmsdir="$pkgdir/usr/src/hid-hyperx-stinger-${pkgver}"
+  install -d "$dkmsdir"
+  cp -a "$startdir/../src/"* "$dkmsdir/"
+  sed -i "s/^PACKAGE_VERSION=.*/PACKAGE_VERSION=\"${pkgver}\"/" "$dkmsdir/dkms.conf"
+}

@@ -1,0 +1,13 @@
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+.*.cmd
+modules.order
+Module.symvers
+.tmp_versions/
+pkgbuild/pkg/
+pkgbuild/src/
+pkgbuild/*.pkg.tar.*
