@@ -401,8 +401,6 @@ static int hyperx_battery_register(struct hyperx_drvdata *drvdata)
 	if (!drvdata->battery_desc.name)
 		return -ENOMEM;
 
-	hyperx_set_wireless_status(hdev, false);
-
 	battery = power_supply_register(&hdev->dev, &drvdata->battery_desc,
 					&cfg);
 	if (IS_ERR(battery)) {
@@ -422,6 +420,22 @@ static int hyperx_battery_register(struct hyperx_drvdata *drvdata)
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	return 0;
+}
+
+static void hyperx_stinger_battery_unregister(struct hyperx_drvdata *drvdata)
+{
+	struct power_supply *battery;
+	unsigned long flags;
+
+	spin_lock_irqsave(&drvdata->lock, flags);
+	drvdata->removed = true;
+	battery = drvdata->battery;
+	drvdata->battery = NULL;
+	spin_unlock_irqrestore(&drvdata->lock, flags);
+
+	cancel_delayed_work_sync(&drvdata->battery_work);
+	if (battery)
+		power_supply_unregister(battery);
 }
 
 static int hyperx_input_configured(struct hid_device *hdev,
@@ -527,9 +541,12 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		return ret;
 
 	if (drvdata->type == HYPERX_STINGER_CORE_WL) {
+		unsigned long flags;
+
 		/* Assume unmuted at probe to stay aligned with userspace. */
 		drvdata->muted = false;
 		drvdata->have_mute_state = true;
+		hyperx_set_wireless_status(hdev, false);
 
 		ret = hyperx_battery_register(drvdata);
 		if (ret)
@@ -538,17 +555,17 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
 
 		ret = hid_hw_open(hdev);
 		if (ret) {
-			if (drvdata->battery) {
-				power_supply_unregister(drvdata->battery);
-				drvdata->battery = NULL;
-			}
+			hyperx_stinger_battery_unregister(drvdata);
 			hid_hw_stop(hdev);
 			return ret;
 		}
 
-		if (drvdata->battery)
+		spin_lock_irqsave(&drvdata->lock, flags);
+		if (!drvdata->removed && !drvdata->suspended &&
+		    drvdata->battery)
 			schedule_delayed_work(&drvdata->battery_work,
 					      msecs_to_jiffies(200));
+		spin_unlock_irqrestore(&drvdata->lock, flags);
 	}
 
 	return 0;
@@ -557,19 +574,9 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
 static void hyperx_remove(struct hid_device *hdev)
 {
 	struct hyperx_drvdata *drvdata = hid_get_drvdata(hdev);
-	struct power_supply *battery;
-	unsigned long flags;
 
 	if (drvdata->type == HYPERX_STINGER_CORE_WL) {
-		spin_lock_irqsave(&drvdata->lock, flags);
-		drvdata->removed = true;
-		battery = drvdata->battery;
-		drvdata->battery = NULL;
-		spin_unlock_irqrestore(&drvdata->lock, flags);
-
-		cancel_delayed_work_sync(&drvdata->battery_work);
-		if (battery)
-			power_supply_unregister(battery);
+		hyperx_stinger_battery_unregister(drvdata);
 		hid_hw_close(hdev);
 	}
 
