@@ -11,6 +11,7 @@
  *  Copyright (c) 2026 Veltos-Core <veltoscore@proton.me>
  */
 
+#include <linux/build_bug.h>
 #include <linux/delay.h>
 #include <linux/hid.h>
 #include <linux/input.h>
@@ -31,8 +32,8 @@
 #ifndef USB_VENDOR_ID_KINGSTON
 #define USB_VENDOR_ID_KINGSTON				0x0951
 #endif
-#ifndef USB_PRODUCT_ID_KINGSTON_HYPERX_CLOUD_STINGER_CORE_WL
-#define USB_PRODUCT_ID_KINGSTON_HYPERX_CLOUD_STINGER_CORE_WL	0x170b
+#ifndef USB_DEVICE_ID_KINGSTON_HYPERX_CLOUD_STINGER_CORE_WL
+#define USB_DEVICE_ID_KINGSTON_HYPERX_CLOUD_STINGER_CORE_WL	0x170b
 #endif
 
 /* HyperX QuadCast 2 */
@@ -60,7 +61,10 @@
 #define HYPERX_STINGER_CHG_FULL		0x06
 
 #define HYPERX_STINGER_POLL_INTERVAL_MS	60000
+#define HYPERX_STINGER_WAKE_DELAY_MS	1000
+#define HYPERX_STINGER_RETRY_DELAY_MS	2000
 #define HYPERX_STINGER_REPLY_DELAY_MS	100
+#define HYPERX_STINGER_MAX_MISSES	2
 
 enum hyperx_device_type {
 	HYPERX_QUADCAST_2,
@@ -72,8 +76,9 @@ struct hyperx_drvdata {
 	enum hyperx_device_type type;
 	struct input_dev *input;
 
-	spinlock_t lock; /* Protects connection, battery state, and removed */
+	spinlock_t lock; /* Protects connection, battery state, and lifecycle */
 	bool removed;
+	bool suspended;
 
 	bool muted;
 	bool have_mute_state;
@@ -83,6 +88,7 @@ struct hyperx_drvdata {
 	struct power_supply_desc battery_desc;
 	struct power_supply *battery;
 	bool connected;
+	u8 miss_count;
 	u8 charge_status;
 	u16 voltage_mv;
 	u8 capacity;
@@ -102,6 +108,9 @@ static u8 hyperx_stinger_mv_to_capacity(u16 mv, bool charging)
 				      hyperx_stinger_mv_discharging;
 	const size_t n = ARRAY_SIZE(hyperx_stinger_mv_discharging);
 	size_t i;
+
+	BUILD_BUG_ON(ARRAY_SIZE(hyperx_stinger_mv_charging) !=
+		     ARRAY_SIZE(hyperx_stinger_mv_discharging));
 
 	if (mv <= table[0])
 		return 0;
@@ -180,11 +189,14 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	struct hid_device *hdev = drvdata->hdev;
 	unsigned long poll_delay =
 		msecs_to_jiffies(HYPERX_STINGER_POLL_INTERVAL_MS);
+	unsigned long retry_delay =
+		msecs_to_jiffies(HYPERX_STINGER_RETRY_DELAY_MS);
 	bool old_connected, new_connected = false;
 	u8 old_status, new_status = 0;
 	u8 old_cap, new_cap = 0;
 	u16 new_mv = 0;
 	bool changed = false;
+	bool no_reply = false;
 	unsigned long flags;
 	u8 *buf;
 	int ret;
@@ -231,12 +243,27 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 			new_cap = hyperx_stinger_mv_to_capacity(new_mv,
 								charging);
 	} else if (buf[1] == 0x01 && buf[2] == 0x00) {
-		new_connected = false;
+		no_reply = true;
 	} else {
 		goto out_resched;
 	}
 
 	spin_lock_irqsave(&drvdata->lock, flags);
+	if (no_reply) {
+		if (drvdata->connected &&
+		    ++drvdata->miss_count < HYPERX_STINGER_MAX_MISSES) {
+			if (!drvdata->removed && !drvdata->suspended &&
+			    drvdata->battery)
+				schedule_delayed_work(&drvdata->battery_work,
+						      retry_delay);
+			spin_unlock_irqrestore(&drvdata->lock, flags);
+			goto out_free;
+		}
+		new_connected = false;
+	} else {
+		drvdata->miss_count = 0;
+	}
+
 	old_connected = drvdata->connected;
 	old_status = drvdata->charge_status;
 	old_cap = drvdata->capacity;
@@ -255,7 +282,8 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 		hyperx_set_wireless_status(hdev, new_connected);
 	if (changed && drvdata->battery)
 		power_supply_changed(drvdata->battery);
-	if (!drvdata->removed && new_connected)
+	if (!drvdata->removed && !drvdata->suspended &&
+	    drvdata->battery && new_connected)
 		schedule_delayed_work(&drvdata->battery_work, poll_delay);
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
@@ -263,7 +291,8 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 
 out_resched:
 	spin_lock_irqsave(&drvdata->lock, flags);
-	if (!drvdata->removed && drvdata->connected)
+	if (!drvdata->removed && !drvdata->suspended &&
+	    drvdata->battery && drvdata->connected)
 		schedule_delayed_work(&drvdata->battery_work, poll_delay);
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 out_free:
@@ -353,6 +382,8 @@ static int hyperx_battery_register(struct hyperx_drvdata *drvdata)
 	struct power_supply_config cfg = { .drv_data = drvdata };
 	struct hid_device *hdev = drvdata->hdev;
 	struct power_supply *battery;
+	unsigned long flags;
+	int ret;
 
 	drvdata->battery_desc.type = POWER_SUPPLY_TYPE_BATTERY;
 	drvdata->battery_desc.properties = hyperx_battery_props;
@@ -375,8 +406,15 @@ static int hyperx_battery_register(struct hyperx_drvdata *drvdata)
 		return PTR_ERR(battery);
 	}
 
-	power_supply_powers(battery, &hdev->dev);
+	ret = power_supply_powers(battery, &hdev->dev);
+	if (ret) {
+		power_supply_unregister(battery);
+		return ret;
+	}
+
+	spin_lock_irqsave(&drvdata->lock, flags);
 	drvdata->battery = battery;
+	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	return 0;
 }
@@ -402,6 +440,8 @@ static int hyperx_input_configured(struct hid_device *hdev,
 static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
 				    u8 *data, int size)
 {
+	unsigned long wake_delay =
+		msecs_to_jiffies(HYPERX_STINGER_WAKE_DELAY_MS);
 	unsigned long flags;
 	bool new_connected;
 
@@ -424,6 +464,7 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
 			return 0;
 
 		spin_lock_irqsave(&drvdata->lock, flags);
+		drvdata->miss_count = 0;
 		if (drvdata->connected != new_connected) {
 			drvdata->connected = new_connected;
 			hyperx_set_wireless_status(drvdata->hdev,
@@ -431,9 +472,10 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
 			if (drvdata->battery)
 				power_supply_changed(drvdata->battery);
 		}
-		if (!drvdata->removed && new_connected)
+		if (!drvdata->removed && !drvdata->suspended &&
+		    drvdata->battery && new_connected)
 			mod_delayed_work(system_wq, &drvdata->battery_work,
-					 msecs_to_jiffies(500));
+					 wake_delay);
 		spin_unlock_irqrestore(&drvdata->lock, flags);
 	}
 
@@ -452,7 +494,7 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 	    data[1] != HYPERX_QC2_EVENT_MUTE)
 		return 0;
 
-	hyperx_emit_micmute(drvdata, data[2]);
+	hyperx_emit_micmute(drvdata, !!data[2]);
 	return 0;
 }
 
@@ -484,19 +526,24 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		drvdata->muted = false;
 		drvdata->have_mute_state = true;
 
-		ret = hid_hw_open(hdev);
-		if (ret) {
-			hid_hw_stop(hdev);
-			return ret;
-		}
-
 		ret = hyperx_battery_register(drvdata);
 		if (ret)
 			hid_warn(hdev, "Battery reporting unavailable: %d\n",
 				 ret);
 
-		schedule_delayed_work(&drvdata->battery_work,
-				      msecs_to_jiffies(200));
+		ret = hid_hw_open(hdev);
+		if (ret) {
+			if (drvdata->battery) {
+				power_supply_unregister(drvdata->battery);
+				drvdata->battery = NULL;
+			}
+			hid_hw_stop(hdev);
+			return ret;
+		}
+
+		if (drvdata->battery)
+			schedule_delayed_work(&drvdata->battery_work,
+					      msecs_to_jiffies(200));
 	}
 
 	return 0;
@@ -525,16 +572,35 @@ static void hyperx_remove(struct hid_device *hdev)
 }
 
 #ifdef CONFIG_PM
-static int hyperx_resume(struct hid_device *hdev)
+static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
 {
 	struct hyperx_drvdata *drvdata = hid_get_drvdata(hdev);
 	unsigned long flags;
 
 	if (drvdata->type == HYPERX_STINGER_CORE_WL) {
 		spin_lock_irqsave(&drvdata->lock, flags);
-		if (!drvdata->removed)
+		drvdata->suspended = true;
+		spin_unlock_irqrestore(&drvdata->lock, flags);
+
+		cancel_delayed_work_sync(&drvdata->battery_work);
+	}
+
+	return 0;
+}
+
+static int hyperx_resume(struct hid_device *hdev)
+{
+	struct hyperx_drvdata *drvdata = hid_get_drvdata(hdev);
+	unsigned long wake_delay =
+		msecs_to_jiffies(HYPERX_STINGER_WAKE_DELAY_MS);
+	unsigned long flags;
+
+	if (drvdata->type == HYPERX_STINGER_CORE_WL) {
+		spin_lock_irqsave(&drvdata->lock, flags);
+		drvdata->suspended = false;
+		if (!drvdata->removed && drvdata->battery)
 			mod_delayed_work(system_wq, &drvdata->battery_work,
-					 msecs_to_jiffies(500));
+					 wake_delay);
 		spin_unlock_irqrestore(&drvdata->lock, flags);
 	}
 
@@ -547,7 +613,7 @@ static const struct hid_device_id hyperx_devices[] = {
 			 USB_PRODUCT_ID_HP_HYPERX_QUADCAST_2),
 	  .driver_data = HYPERX_QUADCAST_2 },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_KINGSTON,
-			 USB_PRODUCT_ID_KINGSTON_HYPERX_CLOUD_STINGER_CORE_WL),
+			 USB_DEVICE_ID_KINGSTON_HYPERX_CLOUD_STINGER_CORE_WL),
 	  .driver_data = HYPERX_STINGER_CORE_WL },
 	{ }
 };
@@ -561,6 +627,7 @@ static struct hid_driver hyperx_driver = {
 	.input_configured	= hyperx_input_configured,
 	.raw_event		= hyperx_raw_event,
 #ifdef CONFIG_PM
+	.suspend		= hyperx_suspend,
 	.resume			= hyperx_resume,
 	.reset_resume		= hyperx_resume,
 #endif
