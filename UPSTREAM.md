@@ -1,11 +1,11 @@
 # Submitting Upstream to Linux `hid/for-next`
 
-The `patches/` directory contains a clean, bisectable 3-patch series formatted against `hid/for-next` (`drivers/hid/hid-hyperx.c`, `drivers/hid/hid-ids.h`, `drivers/hid/Kconfig`):
+The `patches/` directory contains a clean, bisectable v2 3-patch series formatted against `hid/for-next` (`drivers/hid/hid-hyperx.c`, `drivers/hid/hid-ids.h`, `drivers/hid/Kconfig`):
 
-1. [`patches/0000-cover-letter.patch`](patches/0000-cover-letter.patch) — series overview and hardware test report.
+1. [`patches/0000-cover-letter.patch`](patches/0000-cover-letter.patch) — v2 series overview, changelog from v1, and hardware test report.
 2. [`patches/0001-HID-hyperx-prepare-driver-for-additional-HyperX-audi.patch`](patches/0001-HID-hyperx-prepare-driver-for-additional-HyperX-audi.patch) — pure preparatory refactor (`hyperx_emit_micmute()` helper and `driver_data` device dispatch, no functional change for HyperX QuadCast 2).
-3. [`patches/0002-HID-hyperx-add-HyperX-Cloud-Stinger-Core-Wireless-7..patch`](patches/0002-HID-hyperx-add-HyperX-Cloud-Stinger-Core-Wireless-7..patch) — Kingston HyperX Cloud Stinger Core Wireless + 7.1 (`0951:170b`) flip-to-mute (`KEY_MICMUTE`), wireless link status (`usb_set_wireless_status()`), and firmware power-off mute / power-on Consumer Control glitch filtering.
-4. [`patches/0003-HID-hyperx-add-battery-reporting-for-Cloud-Stinger-C.patch`](patches/0003-HID-hyperx-add-battery-reporting-for-Cloud-Stinger-C.patch) — `POWER_SUPPLY_TYPE_BATTERY` reporting via Report ID `0xff` feature polling, `battery_valid` gating, transient error recovery, and `CONFIG_PM` suspend/resume support.
+3. [`patches/0002-HID-hyperx-add-HyperX-Cloud-Stinger-Core-Wireless-7..patch`](patches/0002-HID-hyperx-add-HyperX-Cloud-Stinger-Core-Wireless-7..patch) — Kingston HyperX Cloud Stinger Core Wireless + 7.1 (`0951:170b`) flip-to-mute (`KEY_MICMUTE`), wireless link status (`usb_set_wireless_status()` after `hid_hw_open()`), deadline-guarded `mute_work` cancellation, and firmware power-off mute / power-on Consumer Control glitch filtering.
+4. [`patches/0003-HID-hyperx-add-battery-reporting-for-Cloud-Stinger-C.patch`](patches/0003-HID-hyperx-add-battery-reporting-for-Cloud-Stinger-C.patch) — `POWER_SUPPLY_TYPE_BATTERY` reporting via Report ID `0xff` feature polling, `power_gen` & `battery_valid` synchronization, transient error recovery, and `CONFIG_PM` suspend/resume/autosuspend support.
 
 ## Verification Checklist
 - Every patch in the series compiles independently with **0 errors and 0 warnings** under `W=1`.

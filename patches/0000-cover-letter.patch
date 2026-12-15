@@ -1,7 +1,7 @@
-From 9d3c3fa0edb2475c5903c57d73ec0231669dcea2 Mon Sep 17 00:00:00 2001
+From 752a3ebc9f998cc3bcb5dd1f64ce4c709bab168c Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
-Date: Sat, 12 Dec 2026 20:01:41 +0800
-Subject: [PATCH 0/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 support
+Date: Tue, 15 Dec 2026 20:05:28 +0800
+Subject: [PATCH v2 0/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 support
 
 This series adds support for the Kingston HyperX Cloud Stinger Core
 Wireless + 7.1 headset (0951:170b) to hid-hyperx.
@@ -30,6 +30,22 @@ To: Benjamin Blume <benjaminblume@posteo.de>
 Cc: linux-input@vger.kernel.org
 Signed-off-by: Veltos-Core <veltoscore@proton.me>
 
+---
+Changes in v2:
+- Cancel mute_work and validate a jiffies deadline in
+  hyperx_stinger_mute_work() so stale workers cannot emit KEY_MICMUTE
+  without deferral after unmute or power-off.
+- Initialize USB wireless_status only after hid_hw_open() succeeds in
+  hyperx_probe().
+- Add a power_gen counter, cancel battery_work on power-off, and check
+  removed/suspended before GET_REPORT and notifications so in-flight
+  battery polls cannot overwrite concurrent power or PM transitions.
+- Clear and cancel pending mute work on poll-detected disconnect.
+- Preserve flip-to-mute reports arriving between hid_restart_io() and
+  resume(), and return -EBUSY on runtime autosuspend while a mute
+  debounce is pending.
+- Link to v1: https://patch.msgid.link/20261212-hid-hyperx-stinger-v1-0-f8a97dee9508@proton.me
+
 Veltos-Core (3):
   HID: hyperx: prepare driver for additional HyperX audio devices
   HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 mute and
@@ -38,9 +54,9 @@ Veltos-Core (3):
     7.1
 
  drivers/hid/Kconfig      |  12 +-
- drivers/hid/hid-hyperx.c | 666 +++++++++++++++++++++++++++++++++++++--
+ drivers/hid/hid-hyperx.c | 727 +++++++++++++++++++++++++++++++++++++--
  drivers/hid/hid-ids.h    |   3 +
- 3 files changed, 642 insertions(+), 39 deletions(-)
+ 3 files changed, 703 insertions(+), 39 deletions(-)
 
 -- 
 2.56.1

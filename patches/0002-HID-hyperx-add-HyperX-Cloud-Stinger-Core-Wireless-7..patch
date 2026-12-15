@@ -1,8 +1,8 @@
-From 2fc051cb2184f11d5892ed2821c97ef39e39fd69 Mon Sep 17 00:00:00 2001
+From dcda8812b6bf61a0af526c7e7843dfdd1bb100a1 Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
-Date: Sat, 12 Dec 2026 19:27:12 +0800
-Subject: [PATCH 2/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1
- mute and link status
+Date: Tue, 15 Dec 2026 20:02:12 +0800
+Subject: [PATCH v2 2/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless +
+ 7.1 mute and link status
 
 Add basic support for the Kingston HyperX Cloud Stinger Core Wireless +
 7.1 wireless headset dongle (0951:170b) to hid-hyperx:
@@ -11,23 +11,25 @@ Add basic support for the Kingston HyperX Cloud Stinger Core Wireless +
   using the shared hyperx_emit_micmute() helper. Because firmware emits
   a spurious muted report (0x65 0x04) ~430 ms before POWER_OFF without
   sending an unmuted report on the next POWER_ON, defer muted transitions
-  by 700 ms and cancel any pending mute when POWER_OFF or unmute arrives.
+  by 700 ms and cancel mute_work (guarded by a jiffies deadline) when
+  POWER_OFF or unmute arrives.
 - Suppress the 1 ms bogus Consumer Control report (01 7f 00 00 00) sent
   ~30 ms after POWER_ON with VolumeUp, VolumeDown, Mute, and reserved
   bits all set so powering on the headset does not spuriously mute audio.
 - Track asynchronous wireless connection reports (Report ID 0x64: 0x01
   connected, 0x03 disconnected) and update USB wireless status via
-  usb_set_wireless_status().
+  usb_set_wireless_status(), initializing it only after hid_hw_open()
+  succeeds.
 - Keep the HID transport open via hid_hw_open() while bound so the
   dongle continues delivering asynchronous link and mute reports even
   when no userspace client holds the input or hidraw node open.
 
 Signed-off-by: Veltos-Core <veltoscore@proton.me>
 ---
- drivers/hid/Kconfig      |  11 ++-
- drivers/hid/hid-hyperx.c | 199 ++++++++++++++++++++++++++++++++++++---
+ drivers/hid/Kconfig      |  11 +-
+ drivers/hid/hid-hyperx.c | 214 ++++++++++++++++++++++++++++++++++++---
  drivers/hid/hid-ids.h    |   3 +
- 3 files changed, 196 insertions(+), 17 deletions(-)
+ 3 files changed, 211 insertions(+), 17 deletions(-)
 
 diff --git a/drivers/hid/Kconfig b/drivers/hid/Kconfig
 index 51d313681..8f449f4d4 100644
@@ -58,10 +60,10 @@ index 51d313681..8f449f4d4 100644
  config HID_VIVALDI_COMMON
  	tristate
 diff --git a/drivers/hid/hid-hyperx.c b/drivers/hid/hid-hyperx.c
-index f16d542df..2bf520f4b 100644
+index f16d542df..57732507d 100644
 --- a/drivers/hid/hid-hyperx.c
 +++ b/drivers/hid/hid-hyperx.c
-@@ -1,38 +1,76 @@
+@@ -1,38 +1,78 @@
  // SPDX-License-Identifier: GPL-2.0-or-later
  /*
 - *  HID driver for the HyperX QuadCast 2 microphone
@@ -83,6 +85,7 @@ index f16d542df..2bf520f4b 100644
  
  #include <linux/hid.h>
  #include <linux/input.h>
++#include <linux/jiffies.h>
  #include <linux/module.h>
 +#include <linux/spinlock.h>
 +#include <linux/usb.h>
@@ -127,6 +130,7 @@ index f16d542df..2bf520f4b 100644
  	bool muted;
  	bool have_mute_state;
 +	bool mute_pending;
++	unsigned long mute_deadline;
 +	struct delayed_work mute_work;
  };
  
@@ -147,7 +151,7 @@ index f16d542df..2bf520f4b 100644
  static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
  {
  	if (!(drvdata->hdev->claimed & HID_CLAIMED_INPUT) || !drvdata->input)
-@@ -55,13 +93,39 @@ static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
+@@ -55,13 +95,40 @@ static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
  	input_sync(drvdata->input);
  }
  
@@ -158,7 +162,8 @@ index f16d542df..2bf520f4b 100644
 +	unsigned long flags;
 +
 +	spin_lock_irqsave(&drvdata->lock, flags);
-+	if (drvdata->mute_pending && !drvdata->removed) {
++	if (drvdata->mute_pending && !drvdata->removed &&
++	    !time_before(jiffies, drvdata->mute_deadline)) {
 +		drvdata->mute_pending = false;
 +		hyperx_emit_micmute(drvdata, true);
 +	}
@@ -188,7 +193,7 @@ index f16d542df..2bf520f4b 100644
  	 * telephony one, which already advertises KEY_MICMUTE, and fall back
  	 * to the first collection otherwise.
  	 */
-@@ -73,11 +137,88 @@ static int hyperx_input_configured(struct hid_device *hdev,
+@@ -73,11 +140,100 @@ static int hyperx_input_configured(struct hid_device *hdev,
  	return 0;
  }
  
@@ -225,16 +230,22 @@ index f16d542df..2bf520f4b 100644
 +		 * shutdown mute is cancelled when POWER_OFF arrives.
 +		 */
 +		spin_lock_irqsave(&drvdata->lock, flags);
++		if (drvdata->removed) {
++			spin_unlock_irqrestore(&drvdata->lock, flags);
++			return 0;
++		}
 +		if (muted) {
-+			if (!drvdata->removed &&
++			if (!drvdata->mute_pending &&
 +			    (!drvdata->have_mute_state || !drvdata->muted)) {
 +				drvdata->mute_pending = true;
++				drvdata->mute_deadline = jiffies + mute_delay;
 +				mod_delayed_work(system_percpu_wq,
 +						 &drvdata->mute_work,
 +						 mute_delay);
 +			}
 +		} else if (drvdata->mute_pending) {
 +			drvdata->mute_pending = false;
++			cancel_delayed_work(&drvdata->mute_work);
 +			drvdata->muted = false;
 +			drvdata->have_mute_state = true;
 +		} else {
@@ -253,8 +264,14 @@ index f16d542df..2bf520f4b 100644
 +			return 0;
 +
 +		spin_lock_irqsave(&drvdata->lock, flags);
-+		if (!new_connected)
++		if (drvdata->removed) {
++			spin_unlock_irqrestore(&drvdata->lock, flags);
++			return 0;
++		}
++		if (!new_connected) {
 +			drvdata->mute_pending = false;
++			cancel_delayed_work(&drvdata->mute_work);
++		}
 +		if (drvdata->connected != new_connected) {
 +			drvdata->connected = new_connected;
 +			hyperx_set_wireless_status(drvdata->hdev,
@@ -277,7 +294,7 @@ index f16d542df..2bf520f4b 100644
  	if (size < HYPERX_QC2_MUTE_LEN || data[0] != HYPERX_QC2_REPORT_ID ||
  	    data[1] != HYPERX_QC2_EVENT_MUTE)
  		return 0;
-@@ -97,19 +238,51 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
+@@ -97,19 +253,51 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
  
  	drvdata->hdev = hdev;
  	drvdata->type = id->driver_data;
@@ -295,14 +312,14 @@ index f16d542df..2bf520f4b 100644
 +		return ret;
 +
 +	if (drvdata->type == HYPERX_STINGER_CORE_WL) {
-+		hyperx_set_wireless_status(hdev, false);
-+
 +		ret = hid_hw_open(hdev);
 +		if (ret) {
 +			hyperx_stinger_teardown(drvdata);
 +			hid_hw_stop(hdev);
 +			return ret;
 +		}
++
++		hyperx_set_wireless_status(hdev, false);
 +	}
 +
 +	return 0;
@@ -330,7 +347,7 @@ index f16d542df..2bf520f4b 100644
  	{ }
  };
  MODULE_DEVICE_TABLE(hid, hyperx_devices);
-@@ -118,11 +291,13 @@ static struct hid_driver hyperx_driver = {
+@@ -118,11 +306,13 @@ static struct hid_driver hyperx_driver = {
  	.name			= "hyperx",
  	.id_table		= hyperx_devices,
  	.probe			= hyperx_probe,
