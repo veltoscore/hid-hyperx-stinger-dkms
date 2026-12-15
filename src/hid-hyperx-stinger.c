@@ -14,6 +14,7 @@
 #include <linux/delay.h>
 #include <linux/hid.h>
 #include <linux/input.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/power_supply.h>
 #include <linux/slab.h>
@@ -71,6 +72,7 @@ struct hyperx_drvdata {
 	bool muted;
 	bool have_mute_state;
 	bool mute_pending;
+	unsigned long mute_deadline;
 	struct delayed_work mute_work;
 
 	/* Wireless headset battery state */
@@ -426,7 +428,8 @@ static void hyperx_stinger_mute_work(struct work_struct *work)
 	unsigned long flags;
 
 	spin_lock_irqsave(&drvdata->lock, flags);
-	if (drvdata->mute_pending && !drvdata->removed && !drvdata->suspended) {
+	if (drvdata->mute_pending && !drvdata->removed && !drvdata->suspended &&
+	    !time_before(jiffies, drvdata->mute_deadline)) {
 		drvdata->mute_pending = false;
 		hyperx_emit_micmute(drvdata, true);
 	}
@@ -505,16 +508,22 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 		 * shutdown mute is cancelled when POWER_OFF arrives.
 		 */
 		spin_lock_irqsave(&drvdata->lock, flags);
+		if (drvdata->removed) {
+			spin_unlock_irqrestore(&drvdata->lock, flags);
+			return 0;
+		}
 		if (muted) {
-			if (!drvdata->removed && !drvdata->suspended &&
+			if (!drvdata->suspended && !drvdata->mute_pending &&
 			    (!drvdata->have_mute_state || !drvdata->muted)) {
 				drvdata->mute_pending = true;
+				drvdata->mute_deadline = jiffies + mute_delay;
 				mod_delayed_work(system_percpu_wq,
 						 &drvdata->mute_work,
 						 mute_delay);
 			}
 		} else if (drvdata->mute_pending) {
 			drvdata->mute_pending = false;
+			cancel_delayed_work(&drvdata->mute_work);
 			drvdata->muted = false;
 			drvdata->have_mute_state = true;
 		} else {
@@ -535,6 +544,7 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 		spin_lock_irqsave(&drvdata->lock, flags);
 		if (!new_connected) {
 			drvdata->mute_pending = false;
+			cancel_delayed_work(&drvdata->mute_work);
 			drvdata->battery_valid = false;
 		}
 		drvdata->miss_count = 0;
