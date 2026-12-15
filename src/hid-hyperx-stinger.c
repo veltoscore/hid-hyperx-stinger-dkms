@@ -16,6 +16,7 @@
 #include <linux/input.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -541,13 +542,14 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 			return 0;
 		}
 		if (muted) {
-			if (!drvdata->suspended && !drvdata->mute_pending &&
+			if (!drvdata->mute_pending &&
 			    (!drvdata->have_mute_state || !drvdata->muted)) {
 				drvdata->mute_pending = true;
 				drvdata->mute_deadline = jiffies + mute_delay;
-				mod_delayed_work(system_percpu_wq,
-						 &drvdata->mute_work,
-						 mute_delay);
+				if (!drvdata->suspended)
+					mod_delayed_work(system_percpu_wq,
+							 &drvdata->mute_work,
+							 mute_delay);
 			}
 		} else if (drvdata->mute_pending) {
 			drvdata->mute_pending = false;
@@ -661,6 +663,10 @@ static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
 	unsigned long flags;
 
 	spin_lock_irqsave(&drvdata->lock, flags);
+	if (PMSG_IS_AUTO(message) && drvdata->mute_pending) {
+		spin_unlock_irqrestore(&drvdata->lock, flags);
+		return -EBUSY;
+	}
 	drvdata->suspended = true;
 	drvdata->mute_pending = false;
 	spin_unlock_irqrestore(&drvdata->lock, flags);
@@ -680,9 +686,19 @@ static int hyperx_resume(struct hid_device *hdev)
 
 	spin_lock_irqsave(&drvdata->lock, flags);
 	drvdata->suspended = false;
-	if (!drvdata->removed && drvdata->battery)
-		mod_delayed_work(system_percpu_wq, &drvdata->battery_work,
-				 wake_delay);
+	if (!drvdata->removed) {
+		if (drvdata->mute_pending) {
+			unsigned long delay =
+				time_before(jiffies, drvdata->mute_deadline) ?
+				drvdata->mute_deadline - jiffies : 0;
+
+			mod_delayed_work(system_percpu_wq,
+					 &drvdata->mute_work, delay);
+		}
+		if (drvdata->battery)
+			mod_delayed_work(system_percpu_wq,
+					 &drvdata->battery_work, wake_delay);
+	}
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	return 0;
