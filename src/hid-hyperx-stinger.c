@@ -591,18 +591,18 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	if (ret)
 		return ret;
 
-	hyperx_set_wireless_status(hdev, false);
-
-	ret = hyperx_battery_register(drvdata);
-	if (ret)
-		hid_warn(hdev, "Battery reporting unavailable: %d\n", ret);
-
 	ret = hid_hw_open(hdev);
 	if (ret) {
 		hyperx_stinger_teardown(drvdata);
 		hid_hw_stop(hdev);
 		return ret;
 	}
+
+	hyperx_set_wireless_status(hdev, false);
+
+	ret = hyperx_battery_register(drvdata);
+	if (ret)
+		hid_warn(hdev, "Battery reporting unavailable: %d\n", ret);
 
 	spin_lock_irqsave(&drvdata->lock, flags);
 	if (!drvdata->removed && !drvdata->suspended && drvdata->battery)
