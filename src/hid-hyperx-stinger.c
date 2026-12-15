@@ -79,6 +79,7 @@ struct hyperx_drvdata {
 	struct delayed_work battery_work;
 	struct power_supply_desc battery_desc;
 	struct power_supply *battery;
+	unsigned int power_gen;
 	bool connected;
 	bool battery_valid;
 	u8 miss_count;
@@ -194,9 +195,18 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	u16 new_mv = 0;
 	bool no_reply = false;
 	bool changed;
+	unsigned int gen;
 	unsigned long flags;
 	u8 *buf;
 	int ret;
+
+	spin_lock_irqsave(&drvdata->lock, flags);
+	if (drvdata->removed || drvdata->suspended) {
+		spin_unlock_irqrestore(&drvdata->lock, flags);
+		return;
+	}
+	gen = drvdata->power_gen;
+	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	buf = kzalloc(HYPERX_STINGER_FEATURE_LEN, GFP_KERNEL);
 	if (!buf)
@@ -214,6 +224,14 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	}
 
 	msleep(HYPERX_STINGER_REPLY_DELAY_MS);
+
+	spin_lock_irqsave(&drvdata->lock, flags);
+	if (drvdata->removed || drvdata->suspended ||
+	    gen != drvdata->power_gen) {
+		spin_unlock_irqrestore(&drvdata->lock, flags);
+		goto out_free;
+	}
+	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	memset(buf, 0, HYPERX_STINGER_FEATURE_LEN);
 	buf[0] = HYPERX_STINGER_REPORT_FEATURE;
@@ -250,11 +268,16 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	}
 
 	spin_lock_irqsave(&drvdata->lock, flags);
+	if (drvdata->removed || drvdata->suspended ||
+	    gen != drvdata->power_gen) {
+		spin_unlock_irqrestore(&drvdata->lock, flags);
+		goto out_free;
+	}
+
 	if (no_reply) {
 		if (drvdata->connected &&
 		    ++drvdata->miss_count < HYPERX_STINGER_MAX_MISSES) {
-			if (!drvdata->removed && !drvdata->suspended &&
-			    drvdata->battery)
+			if (drvdata->battery)
 				schedule_delayed_work(&drvdata->battery_work,
 						      retry_delay);
 			spin_unlock_irqrestore(&drvdata->lock, flags);
@@ -264,6 +287,11 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 		new_connected = false;
 	} else {
 		drvdata->miss_count = 0;
+	}
+
+	if (!new_connected) {
+		drvdata->mute_pending = false;
+		cancel_delayed_work(&drvdata->mute_work);
 	}
 
 	old_connected = drvdata->connected;
@@ -286,8 +314,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 		hyperx_set_wireless_status(hdev, new_connected);
 	if (changed && drvdata->battery)
 		power_supply_changed(drvdata->battery);
-	if (!drvdata->removed && !drvdata->suspended &&
-	    drvdata->battery && new_connected)
+	if (drvdata->battery && new_connected)
 		schedule_delayed_work(&drvdata->battery_work, poll_delay);
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
@@ -296,7 +323,8 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 out_resched:
 	spin_lock_irqsave(&drvdata->lock, flags);
 	if (!drvdata->removed && !drvdata->suspended &&
-	    drvdata->battery && drvdata->connected)
+	    drvdata->battery && drvdata->connected &&
+	    gen == drvdata->power_gen)
 		schedule_delayed_work(&drvdata->battery_work, poll_delay);
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 out_free:
@@ -542,12 +570,18 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 			return 0;
 
 		spin_lock_irqsave(&drvdata->lock, flags);
+		drvdata->power_gen++;
+		drvdata->miss_count = 0;
 		if (!new_connected) {
 			drvdata->mute_pending = false;
 			cancel_delayed_work(&drvdata->mute_work);
 			drvdata->battery_valid = false;
+			cancel_delayed_work(&drvdata->battery_work);
 		}
-		drvdata->miss_count = 0;
+		if (drvdata->removed || drvdata->suspended) {
+			spin_unlock_irqrestore(&drvdata->lock, flags);
+			return 0;
+		}
 		if (drvdata->connected != new_connected) {
 			drvdata->connected = new_connected;
 			hyperx_set_wireless_status(drvdata->hdev,
@@ -555,8 +589,7 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 			if (drvdata->battery)
 				power_supply_changed(drvdata->battery);
 		}
-		if (!drvdata->removed && !drvdata->suspended &&
-		    drvdata->battery && new_connected)
+		if (drvdata->battery && new_connected)
 			mod_delayed_work(system_percpu_wq,
 					 &drvdata->battery_work, wake_delay);
 		spin_unlock_irqrestore(&drvdata->lock, flags);
