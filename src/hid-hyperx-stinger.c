@@ -84,6 +84,7 @@ struct hyperx_drvdata {
 	unsigned int power_gen;
 	bool connected;
 	bool battery_valid;
+	bool power_notify_pending;
 	u8 miss_count;
 	u8 discovery_retries;
 	u8 charge_status;
@@ -318,6 +319,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 		  (old_valid != drvdata->battery_valid) ||
 		  (drvdata->battery_valid &&
 		   (old_status != new_status || old_cap != new_cap));
+	drvdata->power_notify_pending = false;
 	if (old_connected != new_connected)
 		hyperx_set_wireless_status(hdev, new_connected);
 	if (changed && drvdata->battery)
@@ -586,6 +588,10 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 			return 0;
 
 		spin_lock_irqsave(&drvdata->lock, flags);
+		if (drvdata->removed) {
+			spin_unlock_irqrestore(&drvdata->lock, flags);
+			return 0;
+		}
 		drvdata->power_gen++;
 		drvdata->miss_count = 0;
 		drvdata->discovery_retries = 0;
@@ -595,18 +601,19 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 			drvdata->battery_valid = false;
 			cancel_delayed_work(&drvdata->battery_work);
 		}
-		if (drvdata->removed || drvdata->suspended) {
-			spin_unlock_irqrestore(&drvdata->lock, flags);
-			return 0;
-		}
 		if (drvdata->connected != new_connected) {
 			drvdata->connected = new_connected;
-			hyperx_set_wireless_status(drvdata->hdev,
-						   new_connected);
-			if (drvdata->battery)
-				power_supply_changed(drvdata->battery);
+			if (drvdata->suspended) {
+				drvdata->power_notify_pending = true;
+			} else {
+				drvdata->power_notify_pending = false;
+				hyperx_set_wireless_status(drvdata->hdev,
+							   new_connected);
+				if (drvdata->battery)
+					power_supply_changed(drvdata->battery);
+			}
 		}
-		if (drvdata->battery && new_connected)
+		if (!drvdata->suspended && drvdata->battery && new_connected)
 			mod_delayed_work(system_percpu_wq,
 					 &drvdata->battery_work, wake_delay);
 		spin_unlock_irqrestore(&drvdata->lock, flags);
@@ -702,6 +709,12 @@ static int hyperx_resume(struct hid_device *hdev)
 	spin_lock_irqsave(&drvdata->lock, flags);
 	drvdata->suspended = false;
 	if (!drvdata->removed) {
+		if (drvdata->power_notify_pending) {
+			drvdata->power_notify_pending = false;
+			hyperx_set_wireless_status(hdev, drvdata->connected);
+			if (drvdata->battery)
+				power_supply_changed(drvdata->battery);
+		}
 		if (drvdata->mute_pending) {
 			unsigned long delay =
 				time_before(jiffies, drvdata->mute_deadline) ?
