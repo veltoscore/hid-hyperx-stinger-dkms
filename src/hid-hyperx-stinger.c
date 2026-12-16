@@ -61,6 +61,7 @@
 #define HYPERX_STINGER_PROBE_DELAY_MS	200
 #define HYPERX_STINGER_REPLY_DELAY_MS	100
 #define HYPERX_STINGER_MAX_MISSES	2
+#define HYPERX_STINGER_DISCOVERY_TRIES	2
 
 struct hyperx_drvdata {
 	struct hid_device *hdev;
@@ -84,6 +85,7 @@ struct hyperx_drvdata {
 	bool connected;
 	bool battery_valid;
 	u8 miss_count;
+	u8 discovery_retries;
 	u8 charge_status;
 	u16 voltage_mv;
 	u8 capacity;
@@ -277,6 +279,8 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 		goto out_free;
 	}
 
+	drvdata->discovery_retries = 0;
+
 	if (no_reply) {
 		if (drvdata->connected &&
 		    ++drvdata->miss_count < HYPERX_STINGER_MAX_MISSES) {
@@ -328,9 +332,15 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 out_resched:
 	spin_lock_irqsave(&drvdata->lock, flags);
 	if (!drvdata->removed && !drvdata->suspended &&
-	    drvdata->battery && drvdata->connected &&
-	    gen == drvdata->power_gen)
-		schedule_delayed_work(&drvdata->battery_work, poll_delay);
+	    drvdata->battery && gen == drvdata->power_gen) {
+		if (drvdata->connected)
+			schedule_delayed_work(&drvdata->battery_work,
+					      poll_delay);
+		else if (drvdata->discovery_retries++ <
+			 HYPERX_STINGER_DISCOVERY_TRIES)
+			schedule_delayed_work(&drvdata->battery_work,
+					      retry_delay);
+	}
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 out_free:
 	kfree(buf);
@@ -578,6 +588,7 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 		spin_lock_irqsave(&drvdata->lock, flags);
 		drvdata->power_gen++;
 		drvdata->miss_count = 0;
+		drvdata->discovery_retries = 0;
 		if (!new_connected) {
 			drvdata->mute_pending = false;
 			cancel_delayed_work(&drvdata->mute_work);
