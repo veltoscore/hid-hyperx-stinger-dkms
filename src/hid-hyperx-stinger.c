@@ -190,7 +190,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	unsigned long retry_delay =
 		msecs_to_jiffies(HYPERX_STINGER_RETRY_DELAY_MS);
 	bool old_connected, new_connected = false;
-	bool old_valid;
+	bool old_valid, valid_sample = false;
 	u8 old_status, new_status = 0;
 	u8 old_cap, new_cap = 0;
 	u16 new_mv = 0;
@@ -255,11 +255,13 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 		new_connected = true;
 		new_status = buf[9];
 		new_mv = get_unaligned_le16(&buf[11]);
+		valid_sample = (new_status == HYPERX_STINGER_CHG_FULL ||
+				new_mv > 0);
 		charging = (new_status == HYPERX_STINGER_CHG_CHARGING ||
 			    new_status == HYPERX_STINGER_CHG_FULL);
 		if (new_status == HYPERX_STINGER_CHG_FULL)
 			new_cap = 100;
-		else
+		else if (valid_sample)
 			new_cap = hyperx_stinger_mv_to_capacity(new_mv,
 								charging);
 	} else if (buf[1] == HYPERX_STINGER_RESP_NO_REPLY && buf[2] == 0x00) {
@@ -301,22 +303,24 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	old_cap = drvdata->capacity;
 
 	drvdata->connected = new_connected;
-	drvdata->battery_valid = new_connected;
-	if (new_connected) {
+	drvdata->battery_valid = new_connected && valid_sample;
+	if (drvdata->battery_valid) {
 		drvdata->charge_status = new_status;
 		drvdata->voltage_mv = new_mv;
 		drvdata->capacity = new_cap;
 	}
 
 	changed = (old_connected != new_connected) ||
-		  (new_connected && (!old_valid || old_status != new_status ||
-				     old_cap != new_cap));
+		  (old_valid != drvdata->battery_valid) ||
+		  (drvdata->battery_valid &&
+		   (old_status != new_status || old_cap != new_cap));
 	if (old_connected != new_connected)
 		hyperx_set_wireless_status(hdev, new_connected);
 	if (changed && drvdata->battery)
 		power_supply_changed(drvdata->battery);
 	if (drvdata->battery && new_connected)
-		schedule_delayed_work(&drvdata->battery_work, poll_delay);
+		schedule_delayed_work(&drvdata->battery_work,
+				      valid_sample ? poll_delay : retry_delay);
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	goto out_free;
