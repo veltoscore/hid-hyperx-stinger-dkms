@@ -679,22 +679,76 @@ static void hyperx_remove(struct hid_device *hdev)
 }
 
 #ifdef CONFIG_PM
+/* Caller must hold drvdata->lock. */
+static void hyperx_stinger_resume_locked(struct hyperx_drvdata *drvdata,
+					 unsigned long battery_delay,
+					 bool force_battery)
+{
+	drvdata->suspended = false;
+	if (drvdata->removed)
+		return;
+
+	if (drvdata->power_notify_pending) {
+		drvdata->power_notify_pending = false;
+		hyperx_set_wireless_status(drvdata->hdev, drvdata->connected);
+		if (drvdata->battery)
+			power_supply_changed(drvdata->battery);
+	}
+
+	if (drvdata->mute_pending) {
+		unsigned long delay =
+			time_before(jiffies, drvdata->mute_deadline) ?
+			drvdata->mute_deadline - jiffies : 0;
+
+		mod_delayed_work(system_percpu_wq, &drvdata->mute_work, delay);
+	}
+
+	if (drvdata->battery &&
+	    (force_battery || drvdata->connected ||
+	     drvdata->discovery_retries))
+		mod_delayed_work(system_percpu_wq, &drvdata->battery_work,
+				 battery_delay);
+}
+
 static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
 {
 	struct hyperx_drvdata *drvdata = hid_get_drvdata(hdev);
+	unsigned long poll_delay =
+		msecs_to_jiffies(HYPERX_STINGER_POLL_INTERVAL_MS);
+	unsigned long wake_delay =
+		msecs_to_jiffies(HYPERX_STINGER_WAKE_DELAY_MS);
 	unsigned long flags;
 
 	spin_lock_irqsave(&drvdata->lock, flags);
-	if (PMSG_IS_AUTO(message) && drvdata->mute_pending) {
+	if (PMSG_IS_AUTO(message) &&
+	    (drvdata->mute_pending || drvdata->miss_count ||
+	     drvdata->discovery_retries || drvdata->power_notify_pending)) {
 		spin_unlock_irqrestore(&drvdata->lock, flags);
 		return -EBUSY;
 	}
 	drvdata->suspended = true;
 	drvdata->mute_pending = false;
+	drvdata->miss_count = 0;
+	drvdata->discovery_retries = 0;
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	cancel_delayed_work_sync(&drvdata->mute_work);
 	cancel_delayed_work_sync(&drvdata->battery_work);
+
+	spin_lock_irqsave(&drvdata->lock, flags);
+	if (PMSG_IS_AUTO(message) &&
+	    (drvdata->mute_pending || drvdata->power_notify_pending)) {
+		unsigned long delay =
+			(drvdata->power_notify_pending && drvdata->connected) ?
+			wake_delay : poll_delay;
+
+		hyperx_stinger_resume_locked(drvdata, delay, false);
+		spin_unlock_irqrestore(&drvdata->lock, flags);
+		return -EBUSY;
+	}
+	if (!PMSG_IS_AUTO(message))
+		drvdata->mute_pending = false;
+	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	return 0;
 }
@@ -707,26 +761,9 @@ static int hyperx_resume(struct hid_device *hdev)
 	unsigned long flags;
 
 	spin_lock_irqsave(&drvdata->lock, flags);
-	drvdata->suspended = false;
-	if (!drvdata->removed) {
-		if (drvdata->power_notify_pending) {
-			drvdata->power_notify_pending = false;
-			hyperx_set_wireless_status(hdev, drvdata->connected);
-			if (drvdata->battery)
-				power_supply_changed(drvdata->battery);
-		}
-		if (drvdata->mute_pending) {
-			unsigned long delay =
-				time_before(jiffies, drvdata->mute_deadline) ?
-				drvdata->mute_deadline - jiffies : 0;
-
-			mod_delayed_work(system_percpu_wq,
-					 &drvdata->mute_work, delay);
-		}
-		if (drvdata->battery)
-			mod_delayed_work(system_percpu_wq,
-					 &drvdata->battery_work, wake_delay);
-	}
+	drvdata->miss_count = 0;
+	drvdata->discovery_retries = 0;
+	hyperx_stinger_resume_locked(drvdata, wake_delay, true);
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	return 0;
