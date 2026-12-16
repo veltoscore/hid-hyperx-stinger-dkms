@@ -1,7 +1,7 @@
-From dcda8812b6bf61a0af526c7e7843dfdd1bb100a1 Mon Sep 17 00:00:00 2001
+From 7e1ffae5b03a902df6fc554feeceda3b2ee4d826 Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
 Date: Tue, 15 Dec 2026 20:02:12 +0800
-Subject: [PATCH v2 2/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless +
+Subject: [PATCH v3 2/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless +
  7.1 mute and link status
 
 Add basic support for the Kingston HyperX Cloud Stinger Core Wireless +
