@@ -84,6 +84,7 @@ struct hyperx_drvdata {
 	unsigned int power_gen;
 	bool connected;
 	bool battery_valid;
+	bool discovery_pending;
 	bool power_notify_pending;
 	u8 miss_count;
 	u8 discovery_retries;
@@ -223,7 +224,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	if (ret < 0) {
 		hid_dbg(hdev, "Failed to send battery request: %d\n", ret);
 		if (ret == -ENODEV)
-			goto out_free;
+			goto out_enodev;
 		goto out_resched;
 	}
 
@@ -245,7 +246,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	if (ret < HYPERX_STINGER_RESP_MIN_LEN) {
 		hid_dbg(hdev, "Failed to read battery response: %d\n", ret);
 		if (ret == -ENODEV)
-			goto out_free;
+			goto out_enodev;
 		goto out_resched;
 	}
 
@@ -281,6 +282,7 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 	}
 
 	drvdata->discovery_retries = 0;
+	drvdata->discovery_pending = false;
 
 	if (no_reply) {
 		if (drvdata->connected &&
@@ -344,10 +346,21 @@ out_resched:
 					      retry_delay);
 		} else {
 			drvdata->discovery_retries = 0;
+			drvdata->discovery_pending = false;
 			if (drvdata->connected)
 				schedule_delayed_work(&drvdata->battery_work,
 						      poll_delay);
 		}
+	}
+	spin_unlock_irqrestore(&drvdata->lock, flags);
+	goto out_free;
+
+out_enodev:
+	spin_lock_irqsave(&drvdata->lock, flags);
+	if (gen == drvdata->power_gen) {
+		drvdata->miss_count = 0;
+		drvdata->discovery_retries = 0;
+		drvdata->discovery_pending = false;
 	}
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 out_free:
@@ -601,6 +614,7 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 		drvdata->power_gen++;
 		drvdata->miss_count = 0;
 		drvdata->discovery_retries = 0;
+		drvdata->discovery_pending = false;
 		if (!new_connected) {
 			drvdata->mute_pending = false;
 			cancel_delayed_work(&drvdata->mute_work);
@@ -668,8 +682,10 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		hid_warn(hdev, "Battery reporting unavailable: %d\n", ret);
 
 	spin_lock_irqsave(&drvdata->lock, flags);
-	if (!drvdata->removed && !drvdata->suspended && drvdata->battery)
+	if (!drvdata->removed && !drvdata->suspended && drvdata->battery) {
+		drvdata->discovery_pending = true;
 		schedule_delayed_work(&drvdata->battery_work, probe_delay);
+	}
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	return 0;
@@ -711,9 +727,12 @@ static void hyperx_stinger_resume_locked(struct hyperx_drvdata *drvdata,
 
 	if (drvdata->battery &&
 	    (force_battery || drvdata->connected ||
-	     drvdata->discovery_retries))
+	     drvdata->discovery_retries || drvdata->discovery_pending)) {
+		if (force_battery)
+			drvdata->discovery_pending = true;
 		mod_delayed_work(system_percpu_wq, &drvdata->battery_work,
 				 battery_delay);
+	}
 }
 
 static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
@@ -721,6 +740,8 @@ static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
 	struct hyperx_drvdata *drvdata = hid_get_drvdata(hdev);
 	unsigned long poll_delay =
 		msecs_to_jiffies(HYPERX_STINGER_POLL_INTERVAL_MS);
+	unsigned long retry_delay =
+		msecs_to_jiffies(HYPERX_STINGER_RETRY_DELAY_MS);
 	unsigned long wake_delay =
 		msecs_to_jiffies(HYPERX_STINGER_WAKE_DELAY_MS);
 	unsigned long flags;
@@ -728,7 +749,8 @@ static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
 	spin_lock_irqsave(&drvdata->lock, flags);
 	if (PMSG_IS_AUTO(message) &&
 	    (drvdata->mute_pending || drvdata->miss_count ||
-	     drvdata->discovery_retries || drvdata->power_notify_pending)) {
+	     drvdata->discovery_retries || drvdata->discovery_pending ||
+	     drvdata->power_notify_pending)) {
 		spin_unlock_irqrestore(&drvdata->lock, flags);
 		return -EBUSY;
 	}
@@ -736,6 +758,8 @@ static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
 	drvdata->mute_pending = false;
 	drvdata->miss_count = 0;
 	drvdata->discovery_retries = 0;
+	if (!PMSG_IS_AUTO(message))
+		drvdata->discovery_pending = false;
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	cancel_delayed_work_sync(&drvdata->mute_work);
@@ -744,9 +768,14 @@ static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
 	spin_lock_irqsave(&drvdata->lock, flags);
 	if (PMSG_IS_AUTO(message) &&
 	    (drvdata->mute_pending || drvdata->power_notify_pending)) {
-		unsigned long delay =
-			(drvdata->power_notify_pending && drvdata->connected) ?
-			wake_delay : poll_delay;
+		unsigned long delay;
+
+		if (drvdata->power_notify_pending && drvdata->connected)
+			delay = wake_delay;
+		else if (drvdata->connected && !drvdata->battery_valid)
+			delay = retry_delay;
+		else
+			delay = poll_delay;
 
 		hyperx_stinger_resume_locked(drvdata, delay, false);
 		spin_unlock_irqrestore(&drvdata->lock, flags);
