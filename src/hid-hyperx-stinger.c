@@ -15,8 +15,10 @@
 #include <linux/hid.h>
 #include <linux/input.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/pm.h>
+#include <linux/pm_runtime.h>
 #include <linux/power_supply.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -70,11 +72,13 @@ struct hyperx_drvdata {
 	spinlock_t lock; /* Protects connection, mute, battery, and lifecycle */
 	bool removed;
 	bool suspended;
+	bool suspend_auto;
 
 	bool muted;
 	bool have_mute_state;
 	bool mute_pending;
 	unsigned long mute_deadline;
+	ktime_t mute_stamp;
 	struct delayed_work mute_work;
 
 	/* Wireless headset battery state */
@@ -153,6 +157,17 @@ static void hyperx_set_wireless_status(struct hid_device *hdev, bool connected)
 	usb_set_wireless_status(intf, connected ?
 				USB_WIRELESS_STATUS_CONNECTED :
 				USB_WIRELESS_STATUS_DISCONNECTED);
+}
+
+static void hyperx_request_resume(struct hid_device *hdev)
+{
+	struct usb_interface *intf;
+
+	if (!hid_is_usb(hdev))
+		return;
+
+	intf = to_usb_interface(hdev->dev.parent);
+	pm_request_resume(&interface_to_usbdev(intf)->dev);
 }
 
 /* Caller must hold drvdata->lock. */
@@ -581,10 +596,13 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 			    (!drvdata->have_mute_state || !drvdata->muted)) {
 				drvdata->mute_pending = true;
 				drvdata->mute_deadline = jiffies + mute_delay;
+				drvdata->mute_stamp = ktime_get_boottime();
 				if (!drvdata->suspended)
 					mod_delayed_work(system_percpu_wq,
 							 &drvdata->mute_work,
 							 mute_delay);
+				else if (drvdata->suspend_auto)
+					hyperx_request_resume(drvdata->hdev);
 			}
 		} else if (drvdata->mute_pending) {
 			drvdata->mute_pending = false;
@@ -633,9 +651,15 @@ static int hyperx_raw_event(struct hid_device *hdev, struct hid_report *report,
 					power_supply_changed(drvdata->battery);
 			}
 		}
-		if (!drvdata->suspended && drvdata->battery && new_connected)
-			mod_delayed_work(system_percpu_wq,
-					 &drvdata->battery_work, wake_delay);
+		if (!drvdata->suspended) {
+			if (drvdata->battery && new_connected)
+				mod_delayed_work(system_percpu_wq,
+						 &drvdata->battery_work,
+						 wake_delay);
+		} else if (drvdata->suspend_auto &&
+			   (drvdata->power_notify_pending || new_connected)) {
+			hyperx_request_resume(drvdata->hdev);
+		}
 		spin_unlock_irqrestore(&drvdata->lock, flags);
 	}
 
@@ -707,6 +731,7 @@ static void hyperx_stinger_resume_locked(struct hyperx_drvdata *drvdata,
 					 bool force_battery)
 {
 	drvdata->suspended = false;
+	drvdata->suspend_auto = false;
 	if (drvdata->removed)
 		return;
 
@@ -718,11 +743,22 @@ static void hyperx_stinger_resume_locked(struct hyperx_drvdata *drvdata,
 	}
 
 	if (drvdata->mute_pending) {
-		unsigned long delay =
-			time_before(jiffies, drvdata->mute_deadline) ?
-			drvdata->mute_deadline - jiffies : 0;
+		s64 elapsed_ms = ktime_ms_delta(ktime_get_boottime(),
+						drvdata->mute_stamp);
 
-		mod_delayed_work(system_percpu_wq, &drvdata->mute_work, delay);
+		if (elapsed_ms >= HYPERX_STINGER_MUTE_DELAY_MS) {
+			drvdata->mute_pending = false;
+		} else {
+			u32 rem_ms = HYPERX_STINGER_MUTE_DELAY_MS -
+				     (elapsed_ms > 0 ? (u32)elapsed_ms : 0);
+			unsigned long delay = msecs_to_jiffies(rem_ms);
+
+			if (!delay)
+				delay = 1;
+			drvdata->mute_deadline = jiffies + delay;
+			mod_delayed_work(system_percpu_wq, &drvdata->mute_work,
+					 delay);
+		}
 	}
 
 	if (drvdata->battery &&
@@ -755,6 +791,7 @@ static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
 		return -EBUSY;
 	}
 	drvdata->suspended = true;
+	drvdata->suspend_auto = PMSG_IS_AUTO(message);
 	drvdata->mute_pending = false;
 	drvdata->miss_count = 0;
 	drvdata->discovery_retries = 0;
