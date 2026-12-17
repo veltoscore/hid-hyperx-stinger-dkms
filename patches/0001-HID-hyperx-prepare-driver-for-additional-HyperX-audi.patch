@@ -1,7 +1,7 @@
-From ac8715dea71fb95b1b83f09d6b428fe26437073e Mon Sep 17 00:00:00 2001
+From 6ff7e540842f881f7bba58dac63fb16f32d6a943 Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
 Date: Sat, 12 Dec 2026 18:45:33 +0800
-Subject: [PATCH v3 1/3] HID: hyperx: prepare driver for additional HyperX
+Subject: [PATCH v4 1/3] HID: hyperx: prepare driver for additional HyperX
  audio devices
 
 Factor out KEY_MICMUTE state-change emission into hyperx_emit_micmute()

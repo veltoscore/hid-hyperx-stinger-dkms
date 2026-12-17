@@ -1,7 +1,7 @@
-From be7c05722eef3a251ced23274de72fa993757daf Mon Sep 17 00:00:00 2001
+From ad93fca8a53915a1c5bd04433b8fbb8316835ab7 Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
-Date: Wed, 16 Dec 2026 11:38:38 +0800
-Subject: [PATCH v3 0/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 support
+Date: Thu, 17 Dec 2026 16:59:56 +0800
+Subject: [PATCH v4 0/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 support
 
 This series adds support for the Kingston HyperX Cloud Stinger Core
 Wireless + 7.1 headset (0951:170b) to hid-hyperx.
@@ -31,6 +31,19 @@ Cc: linux-input@vger.kernel.org
 Signed-off-by: Veltos-Core <veltoscore@proton.me>
 
 ---
+Changes in v4:
+- Clear stale miss_count and use retry_delay when connected without valid
+  telemetry in out_resched:, and reset discovery_retries to 0 upon
+  exhausting discovery retries so runtime autosuspend is never blocked.
+- Track initial probe/resume discovery via discovery_pending, reject
+  PMSG_IS_AUTO() while pending, clear discovery/retry counters on -ENODEV,
+  and pick retry_delay when aborting autosuspend with !battery_valid.
+- Request asynchronous runtime resume when 0x64 or 0x65 reports arrive
+  after hyperx_suspend(PMSG_AUTO_SUSPEND) before hid_cease_io().
+- Expire pre-sleep mute_pending reports across system sleep using
+  ktime_get_boottime() instead of firing mute_work with delay 0 on wake.
+- Link to v3: https://patch.msgid.link/20261216-hid-hyperx-stinger-v3-0-bcf874e06a1d@proton.me
+
 Changes in v3:
 - Keep drvdata->connected synchronized with drvdata->battery_valid when
   0x64 power reports arrive while drvdata->suspended is true, deferring
@@ -68,9 +81,9 @@ Veltos-Core (3):
     7.1
 
  drivers/hid/Kconfig      |  12 +-
- drivers/hid/hid-hyperx.c | 791 +++++++++++++++++++++++++++++++++++++--
+ drivers/hid/hid-hyperx.c | 863 +++++++++++++++++++++++++++++++++++++--
  drivers/hid/hid-ids.h    |   3 +
- 3 files changed, 767 insertions(+), 39 deletions(-)
+ 3 files changed, 839 insertions(+), 39 deletions(-)
 
 -- 
 2.56.1
