@@ -335,13 +335,19 @@ out_resched:
 	spin_lock_irqsave(&drvdata->lock, flags);
 	if (!drvdata->removed && !drvdata->suspended &&
 	    drvdata->battery && gen == drvdata->power_gen) {
-		if (drvdata->connected)
-			schedule_delayed_work(&drvdata->battery_work,
-					      poll_delay);
-		else if (drvdata->discovery_retries++ <
-			 HYPERX_STINGER_DISCOVERY_TRIES)
+		drvdata->miss_count = 0;
+		if ((!drvdata->connected || !drvdata->battery_valid) &&
+		    drvdata->discovery_retries <
+		    HYPERX_STINGER_DISCOVERY_TRIES) {
+			drvdata->discovery_retries++;
 			schedule_delayed_work(&drvdata->battery_work,
 					      retry_delay);
+		} else {
+			drvdata->discovery_retries = 0;
+			if (drvdata->connected)
+				schedule_delayed_work(&drvdata->battery_work,
+						      poll_delay);
+		}
 	}
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 out_free:
