@@ -193,6 +193,25 @@ static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
 	input_sync(drvdata->input);
 }
 
+/* Caller must hold drvdata->lock and verify !removed, !suspended, battery. */
+static void hyperx_stinger_resched_locked(struct hyperx_drvdata *drvdata,
+					  unsigned long poll_delay,
+					  unsigned long retry_delay)
+{
+	if ((!drvdata->connected || !drvdata->battery_valid) &&
+	    drvdata->discovery_retries < HYPERX_STINGER_DISCOVERY_TRIES) {
+		drvdata->discovery_retries++;
+		drvdata->discovery_pending = true;
+		schedule_delayed_work(&drvdata->battery_work, retry_delay);
+	} else {
+		drvdata->discovery_retries = 0;
+		drvdata->discovery_pending = false;
+		if (drvdata->connected)
+			schedule_delayed_work(&drvdata->battery_work,
+					      poll_delay);
+	}
+}
+
 static void hyperx_stinger_battery_work(struct work_struct *work)
 {
 	struct hyperx_drvdata *drvdata =
@@ -296,12 +315,11 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 		goto out_free;
 	}
 
-	drvdata->discovery_retries = 0;
-	drvdata->discovery_pending = false;
-
 	if (no_reply) {
 		if (drvdata->connected &&
 		    ++drvdata->miss_count < HYPERX_STINGER_MAX_MISSES) {
+			drvdata->discovery_retries = 0;
+			drvdata->discovery_pending = false;
 			if (drvdata->battery)
 				schedule_delayed_work(&drvdata->battery_work,
 						      retry_delay);
@@ -341,9 +359,12 @@ static void hyperx_stinger_battery_work(struct work_struct *work)
 		hyperx_set_wireless_status(hdev, new_connected);
 	if (changed && drvdata->battery)
 		power_supply_changed(drvdata->battery);
-	if (drvdata->battery && new_connected)
-		schedule_delayed_work(&drvdata->battery_work,
-				      valid_sample ? poll_delay : retry_delay);
+	if (new_connected && drvdata->battery) {
+		hyperx_stinger_resched_locked(drvdata, poll_delay, retry_delay);
+	} else {
+		drvdata->discovery_retries = 0;
+		drvdata->discovery_pending = false;
+	}
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	goto out_free;
@@ -353,19 +374,7 @@ out_resched:
 	if (!drvdata->removed && !drvdata->suspended &&
 	    drvdata->battery && gen == drvdata->power_gen) {
 		drvdata->miss_count = 0;
-		if ((!drvdata->connected || !drvdata->battery_valid) &&
-		    drvdata->discovery_retries <
-		    HYPERX_STINGER_DISCOVERY_TRIES) {
-			drvdata->discovery_retries++;
-			schedule_delayed_work(&drvdata->battery_work,
-					      retry_delay);
-		} else {
-			drvdata->discovery_retries = 0;
-			drvdata->discovery_pending = false;
-			if (drvdata->connected)
-				schedule_delayed_work(&drvdata->battery_work,
-						      poll_delay);
-		}
+		hyperx_stinger_resched_locked(drvdata, poll_delay, retry_delay);
 	}
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 	goto out_free;
