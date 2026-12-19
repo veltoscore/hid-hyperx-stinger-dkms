@@ -739,7 +739,8 @@ static void hyperx_remove(struct hid_device *hdev)
 /* Caller must hold drvdata->lock. */
 static void hyperx_stinger_resume_locked(struct hyperx_drvdata *drvdata,
 					 unsigned long battery_delay,
-					 bool force_battery)
+					 bool force_battery,
+					 bool expire_mute)
 {
 	drvdata->suspended = false;
 	drvdata->suspend_auto = false;
@@ -757,15 +758,20 @@ static void hyperx_stinger_resume_locked(struct hyperx_drvdata *drvdata,
 		s64 elapsed_ms = ktime_ms_delta(ktime_get_boottime(),
 						drvdata->mute_stamp);
 
-		if (elapsed_ms >= HYPERX_STINGER_MUTE_DELAY_MS) {
+		if (expire_mute && elapsed_ms >= HYPERX_STINGER_MUTE_DELAY_MS) {
 			drvdata->mute_pending = false;
 		} else {
-			u32 rem_ms = HYPERX_STINGER_MUTE_DELAY_MS -
-				     (elapsed_ms > 0 ? (u32)elapsed_ms : 0);
-			unsigned long delay = msecs_to_jiffies(rem_ms);
+			unsigned long delay = 0;
 
-			if (!delay)
-				delay = 1;
+			if (elapsed_ms < HYPERX_STINGER_MUTE_DELAY_MS) {
+				u32 rem_ms = HYPERX_STINGER_MUTE_DELAY_MS -
+					     (elapsed_ms > 0 ?
+					      (u32)elapsed_ms : 0);
+
+				delay = msecs_to_jiffies(rem_ms);
+				if (!delay)
+					delay = 1;
+			}
 			drvdata->mute_deadline = jiffies + delay;
 			mod_delayed_work(system_percpu_wq, &drvdata->mute_work,
 					 delay);
@@ -828,7 +834,7 @@ static int hyperx_suspend(struct hid_device *hdev, pm_message_t message)
 		else
 			delay = poll_delay;
 
-		hyperx_stinger_resume_locked(drvdata, delay, false);
+		hyperx_stinger_resume_locked(drvdata, delay, false, false);
 		spin_unlock_irqrestore(&drvdata->lock, flags);
 		return -EBUSY;
 	}
@@ -849,7 +855,7 @@ static int hyperx_resume(struct hid_device *hdev)
 	spin_lock_irqsave(&drvdata->lock, flags);
 	drvdata->miss_count = 0;
 	drvdata->discovery_retries = 0;
-	hyperx_stinger_resume_locked(drvdata, wake_delay, true);
+	hyperx_stinger_resume_locked(drvdata, wake_delay, true, true);
 	spin_unlock_irqrestore(&drvdata->lock, flags);
 
 	return 0;
