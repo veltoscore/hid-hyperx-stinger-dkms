@@ -1,7 +1,7 @@
-From ad93fca8a53915a1c5bd04433b8fbb8316835ab7 Mon Sep 17 00:00:00 2001
+From 9a830434e5e1386fb9276a724c435c1a79f50021 Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
 Date: Tue, 15 Dec 2026 20:02:55 +0800
-Subject: [PATCH v4 3/3] HID: hyperx: add battery reporting for Cloud Stinger
+Subject: [PATCH v5 3/3] HID: hyperx: add battery reporting for Cloud Stinger
  Core Wireless + 7.1
 
 Register a POWER_SUPPLY_TYPE_BATTERY device for the Kingston HyperX
@@ -40,8 +40,8 @@ voltage_now, charging status, capacity_level, and online state:
 Signed-off-by: Veltos-Core <veltoscore@proton.me>
 ---
  drivers/hid/Kconfig      |   5 +-
- drivers/hid/hid-hyperx.c | 612 ++++++++++++++++++++++++++++++++++++++-
- 2 files changed, 606 insertions(+), 11 deletions(-)
+ drivers/hid/hid-hyperx.c | 633 ++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 627 insertions(+), 11 deletions(-)
 
 diff --git a/drivers/hid/Kconfig b/drivers/hid/Kconfig
 index 8f449f4d4..c793ad0c0 100644
@@ -64,7 +64,7 @@ index 8f449f4d4..c793ad0c0 100644
  	  Supported devices:
  	  - HyperX QuadCast 2
 diff --git a/drivers/hid/hid-hyperx.c b/drivers/hid/hid-hyperx.c
-index 57732507d..4c5b9ebb2 100644
+index 57732507d..26a4b5ed9 100644
 --- a/drivers/hid/hid-hyperx.c
 +++ b/drivers/hid/hid-hyperx.c
 @@ -5,17 +5,25 @@
@@ -227,10 +227,29 @@ index 57732507d..4c5b9ebb2 100644
  /* Callers serialize access (raw_event for QC2, drvdata->lock for Stinger). */
  static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
  {
-@@ -95,6 +201,313 @@ static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
+@@ -95,6 +201,322 @@ static void hyperx_emit_micmute(struct hyperx_drvdata *drvdata, bool muted)
  	input_sync(drvdata->input);
  }
  
++/* Caller must hold drvdata->lock and verify !removed, !suspended, battery. */
++static void hyperx_stinger_resched_locked(struct hyperx_drvdata *drvdata,
++					  unsigned long poll_delay,
++					  unsigned long retry_delay)
++{
++	if ((!drvdata->connected || !drvdata->battery_valid) &&
++	    drvdata->discovery_retries < HYPERX_STINGER_DISCOVERY_TRIES) {
++		drvdata->discovery_retries++;
++		drvdata->discovery_pending = true;
++		schedule_delayed_work(&drvdata->battery_work, retry_delay);
++	} else {
++		drvdata->discovery_retries = 0;
++		drvdata->discovery_pending = false;
++		if (drvdata->connected)
++			schedule_delayed_work(&drvdata->battery_work,
++					      poll_delay);
++	}
++}
++
 +static void hyperx_stinger_battery_work(struct work_struct *work)
 +{
 +	struct hyperx_drvdata *drvdata =
@@ -334,12 +353,11 @@ index 57732507d..4c5b9ebb2 100644
 +		goto out_free;
 +	}
 +
-+	drvdata->discovery_retries = 0;
-+	drvdata->discovery_pending = false;
-+
 +	if (no_reply) {
 +		if (drvdata->connected &&
 +		    ++drvdata->miss_count < HYPERX_STINGER_MAX_MISSES) {
++			drvdata->discovery_retries = 0;
++			drvdata->discovery_pending = false;
 +			if (drvdata->battery)
 +				schedule_delayed_work(&drvdata->battery_work,
 +						      retry_delay);
@@ -379,9 +397,12 @@ index 57732507d..4c5b9ebb2 100644
 +		hyperx_set_wireless_status(hdev, new_connected);
 +	if (changed && drvdata->battery)
 +		power_supply_changed(drvdata->battery);
-+	if (drvdata->battery && new_connected)
-+		schedule_delayed_work(&drvdata->battery_work,
-+				      valid_sample ? poll_delay : retry_delay);
++	if (new_connected && drvdata->battery) {
++		hyperx_stinger_resched_locked(drvdata, poll_delay, retry_delay);
++	} else {
++		drvdata->discovery_retries = 0;
++		drvdata->discovery_pending = false;
++	}
 +	spin_unlock_irqrestore(&drvdata->lock, flags);
 +
 +	goto out_free;
@@ -391,19 +412,7 @@ index 57732507d..4c5b9ebb2 100644
 +	if (!drvdata->removed && !drvdata->suspended &&
 +	    drvdata->battery && gen == drvdata->power_gen) {
 +		drvdata->miss_count = 0;
-+		if ((!drvdata->connected || !drvdata->battery_valid) &&
-+		    drvdata->discovery_retries <
-+		    HYPERX_STINGER_DISCOVERY_TRIES) {
-+			drvdata->discovery_retries++;
-+			schedule_delayed_work(&drvdata->battery_work,
-+					      retry_delay);
-+		} else {
-+			drvdata->discovery_retries = 0;
-+			drvdata->discovery_pending = false;
-+			if (drvdata->connected)
-+				schedule_delayed_work(&drvdata->battery_work,
-+						      poll_delay);
-+		}
++		hyperx_stinger_resched_locked(drvdata, poll_delay, retry_delay);
 +	}
 +	spin_unlock_irqrestore(&drvdata->lock, flags);
 +	goto out_free;
@@ -541,7 +550,7 @@ index 57732507d..4c5b9ebb2 100644
  static void hyperx_stinger_mute_work(struct work_struct *work)
  {
  	struct hyperx_drvdata *drvdata =
-@@ -102,7 +515,7 @@ static void hyperx_stinger_mute_work(struct work_struct *work)
+@@ -102,7 +524,7 @@ static void hyperx_stinger_mute_work(struct work_struct *work)
  	unsigned long flags;
  
  	spin_lock_irqsave(&drvdata->lock, flags);
@@ -550,7 +559,7 @@ index 57732507d..4c5b9ebb2 100644
  	    !time_before(jiffies, drvdata->mute_deadline)) {
  		drvdata->mute_pending = false;
  		hyperx_emit_micmute(drvdata, true);
-@@ -112,14 +525,20 @@ static void hyperx_stinger_mute_work(struct work_struct *work)
+@@ -112,14 +534,20 @@ static void hyperx_stinger_mute_work(struct work_struct *work)
  
  static void hyperx_stinger_teardown(struct hyperx_drvdata *drvdata)
  {
@@ -571,7 +580,7 @@ index 57732507d..4c5b9ebb2 100644
  }
  
  static int hyperx_input_configured(struct hid_device *hdev,
-@@ -143,6 +562,8 @@ static int hyperx_input_configured(struct hid_device *hdev,
+@@ -143,6 +571,8 @@ static int hyperx_input_configured(struct hid_device *hdev,
  static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
  				    u8 *data, int size)
  {
@@ -580,7 +589,7 @@ index 57732507d..4c5b9ebb2 100644
  	unsigned long mute_delay =
  		msecs_to_jiffies(HYPERX_STINGER_MUTE_DELAY_MS);
  	unsigned long flags;
-@@ -182,9 +603,13 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
+@@ -182,9 +612,13 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
  			    (!drvdata->have_mute_state || !drvdata->muted)) {
  				drvdata->mute_pending = true;
  				drvdata->mute_deadline = jiffies + mute_delay;
@@ -597,14 +606,16 @@ index 57732507d..4c5b9ebb2 100644
  			}
  		} else if (drvdata->mute_pending) {
  			drvdata->mute_pending = false;
-@@ -211,14 +636,36 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
+@@ -211,14 +645,38 @@ static int hyperx_stinger_raw_event(struct hyperx_drvdata *drvdata,
  			spin_unlock_irqrestore(&drvdata->lock, flags);
  			return 0;
  		}
 +		drvdata->power_gen++;
 +		drvdata->miss_count = 0;
 +		drvdata->discovery_retries = 0;
-+		drvdata->discovery_pending = false;
++		drvdata->discovery_pending = new_connected &&
++					     drvdata->battery &&
++					     !drvdata->battery_valid;
  		if (!new_connected) {
  			drvdata->mute_pending = false;
  			cancel_delayed_work(&drvdata->mute_work);
@@ -636,7 +647,7 @@ index 57732507d..4c5b9ebb2 100644
  		}
  		spin_unlock_irqrestore(&drvdata->lock, flags);
  	}
-@@ -255,6 +702,7 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
+@@ -255,6 +713,7 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
  	drvdata->type = id->driver_data;
  	spin_lock_init(&drvdata->lock);
  	INIT_DELAYED_WORK(&drvdata->mute_work, hyperx_stinger_mute_work);
@@ -644,7 +655,7 @@ index 57732507d..4c5b9ebb2 100644
  	hid_set_drvdata(hdev, drvdata);
  
  	ret = hid_parse(hdev);
-@@ -266,6 +714,10 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
+@@ -266,6 +725,10 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
  		return ret;
  
  	if (drvdata->type == HYPERX_STINGER_CORE_WL) {
@@ -655,7 +666,7 @@ index 57732507d..4c5b9ebb2 100644
  		ret = hid_hw_open(hdev);
  		if (ret) {
  			hyperx_stinger_teardown(drvdata);
-@@ -274,6 +726,20 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
+@@ -274,6 +737,20 @@ static int hyperx_probe(struct hid_device *hdev, const struct hid_device_id *id)
  		}
  
  		hyperx_set_wireless_status(hdev, false);
@@ -676,7 +687,7 @@ index 57732507d..4c5b9ebb2 100644
  	}
  
  	return 0;
-@@ -291,6 +757,129 @@ static void hyperx_remove(struct hid_device *hdev)
+@@ -291,6 +768,139 @@ static void hyperx_remove(struct hid_device *hdev)
  	hid_hw_stop(hdev);
  }
  
@@ -684,7 +695,8 @@ index 57732507d..4c5b9ebb2 100644
 +/* Caller must hold drvdata->lock. */
 +static void hyperx_stinger_resume_locked(struct hyperx_drvdata *drvdata,
 +					 unsigned long battery_delay,
-+					 bool force_battery)
++					 bool force_battery,
++					 bool expire_mute)
 +{
 +	drvdata->suspended = false;
 +	drvdata->suspend_auto = false;
@@ -702,15 +714,20 @@ index 57732507d..4c5b9ebb2 100644
 +		s64 elapsed_ms = ktime_ms_delta(ktime_get_boottime(),
 +						drvdata->mute_stamp);
 +
-+		if (elapsed_ms >= HYPERX_STINGER_MUTE_DELAY_MS) {
++		if (expire_mute && elapsed_ms >= HYPERX_STINGER_MUTE_DELAY_MS) {
 +			drvdata->mute_pending = false;
 +		} else {
-+			u32 rem_ms = HYPERX_STINGER_MUTE_DELAY_MS -
-+				     (elapsed_ms > 0 ? (u32)elapsed_ms : 0);
-+			unsigned long delay = msecs_to_jiffies(rem_ms);
++			unsigned long delay = 0;
 +
-+			if (!delay)
-+				delay = 1;
++			if (elapsed_ms < HYPERX_STINGER_MUTE_DELAY_MS) {
++				u32 rem_ms = HYPERX_STINGER_MUTE_DELAY_MS -
++					     (elapsed_ms > 0 ?
++					      (u32)elapsed_ms : 0);
++
++				delay = msecs_to_jiffies(rem_ms);
++				if (!delay)
++					delay = 1;
++			}
 +			drvdata->mute_deadline = jiffies + delay;
 +			mod_delayed_work(system_percpu_wq, &drvdata->mute_work,
 +					 delay);
@@ -762,17 +779,21 @@ index 57732507d..4c5b9ebb2 100644
 +
 +		spin_lock_irqsave(&drvdata->lock, flags);
 +		if (PMSG_IS_AUTO(message) &&
-+		    (drvdata->mute_pending || drvdata->power_notify_pending)) {
++		    (drvdata->mute_pending || drvdata->power_notify_pending ||
++		     drvdata->discovery_pending)) {
 +			unsigned long delay;
 +
 +			if (drvdata->power_notify_pending && drvdata->connected)
 +				delay = wake_delay;
 +			else if (drvdata->connected && !drvdata->battery_valid)
 +				delay = retry_delay;
++			else if (drvdata->discovery_pending)
++				delay = wake_delay;
 +			else
 +				delay = poll_delay;
 +
-+			hyperx_stinger_resume_locked(drvdata, delay, false);
++			hyperx_stinger_resume_locked(drvdata, delay, false,
++						     false);
 +			spin_unlock_irqrestore(&drvdata->lock, flags);
 +			return -EBUSY;
 +		}
@@ -795,7 +816,7 @@ index 57732507d..4c5b9ebb2 100644
 +		spin_lock_irqsave(&drvdata->lock, flags);
 +		drvdata->miss_count = 0;
 +		drvdata->discovery_retries = 0;
-+		hyperx_stinger_resume_locked(drvdata, wake_delay, true);
++		hyperx_stinger_resume_locked(drvdata, wake_delay, true, true);
 +		spin_unlock_irqrestore(&drvdata->lock, flags);
 +	}
 +
@@ -806,7 +827,7 @@ index 57732507d..4c5b9ebb2 100644
  static const struct hid_device_id hyperx_devices[] = {
  	{ HID_USB_DEVICE(USB_VENDOR_ID_HP,
  			 USB_PRODUCT_ID_HP_HYPERX_QUADCAST_2),
-@@ -309,6 +898,11 @@ static struct hid_driver hyperx_driver = {
+@@ -309,6 +919,11 @@ static struct hid_driver hyperx_driver = {
  	.remove			= hyperx_remove,
  	.input_configured	= hyperx_input_configured,
  	.raw_event		= hyperx_raw_event,

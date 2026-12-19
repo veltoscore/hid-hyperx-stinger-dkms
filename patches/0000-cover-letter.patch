@@ -1,7 +1,7 @@
-From ad93fca8a53915a1c5bd04433b8fbb8316835ab7 Mon Sep 17 00:00:00 2001
+From 9a830434e5e1386fb9276a724c435c1a79f50021 Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
-Date: Thu, 17 Dec 2026 16:59:56 +0800
-Subject: [PATCH v4 0/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 support
+Date: Sat, 19 Dec 2026 23:11:54 +0800
+Subject: [PATCH v5 0/3] HID: hyperx: add HyperX Cloud Stinger Core Wireless + 7.1 support
 
 This series adds support for the Kingston HyperX Cloud Stinger Core
 Wireless + 7.1 headset (0951:170b) to hid-hyperx.
@@ -31,6 +31,21 @@ Cc: linux-input@vger.kernel.org
 Signed-off-by: Veltos-Core <veltoscore@proton.me>
 
 ---
+Changes in v5:
+- Extract hyperx_stinger_resched_locked() and share it between valid
+  zero-voltage replies and out_resched: so repeated 0 mV non-FULL
+  responses keep discovery_pending set during bounded 2s retries and
+  back off to poll_delay (60s) once HYPERX_STINGER_DISCOVERY_TRIES is
+  exhausted.
+- Keep discovery_pending set when POWER_ON arrives while battery is
+  registered without valid telemetry yet, and recheck discovery_pending
+  on the post-cancel hyperx_suspend() -EBUSY rollback path so runtime
+  autosuspend cannot drop unvalidated battery polls.
+- Only expire mute_pending via boottime timestamps after a real suspend
+  in hyperx_resume(); on -EBUSY rollback in hyperx_suspend(), schedule
+  mute_work with delay 0 when >= 700 ms elapsed while I/O stayed live.
+- Link to v4: https://patch.msgid.link/20261217-hid-hyperx-stinger-v4-0-35f3fdac561e@proton.me
+
 Changes in v4:
 - Clear stale miss_count and use retry_delay when connected without valid
   telemetry in out_resched:, and reset discovery_retries to 0 upon
@@ -81,9 +96,9 @@ Veltos-Core (3):
     7.1
 
  drivers/hid/Kconfig      |  12 +-
- drivers/hid/hid-hyperx.c | 863 +++++++++++++++++++++++++++++++++++++--
+ drivers/hid/hid-hyperx.c | 884 +++++++++++++++++++++++++++++++++++++--
  drivers/hid/hid-ids.h    |   3 +
- 3 files changed, 839 insertions(+), 39 deletions(-)
+ 3 files changed, 860 insertions(+), 39 deletions(-)
 
 -- 
 2.56.1
